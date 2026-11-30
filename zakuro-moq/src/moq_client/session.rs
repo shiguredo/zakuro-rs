@@ -796,7 +796,10 @@ pub(crate) async fn run(
     let mut session = Session::new_client(transport, build_setup_options(config, transport))
         .map_err(|e| ErrorMessage::new(format!("MOQT セッションの生成に失敗しました: {e:?}")))?;
 
-    // 自側の制御ストリームを開き、SETUP を送る
+    // 自側の制御ストリームを開き、SETUP を送る。制御ストリームの先頭 varint は
+    // SETUP メッセージの Type (0x2F00) が stream type を兼ねるため、SETUP のエンコード結果を
+    // そのまま書く (stream type を別途前置しない)
+    // (draft-ietf-moq-transport-23 §6.4.1 (Unidirectional Streams) / §9.1 (SETUP))
     let mut control_send = handle
         .open_send_stream()
         .await
@@ -1829,6 +1832,11 @@ fn build_loc_properties(sent_objects: u64, object_rate: f64) -> LocProperties {
 /// (stream type `SETUP_STREAM_TYPE`) が現れるまで受け取りを続ける。デコーダは stream ごとに
 /// 新しく作る (`MessageDecoder` は varint の後ろに読んだバイトを内部に保持するため、
 /// stream 間で共有すると前の stream の残骸を次の stream type として誤って解釈する)。
+///
+/// 制御ストリームの先頭 varint は SETUP メッセージの Type (0x2F00) が stream type を兼ねる
+/// (draft-ietf-moq-transport-23 §6.4.1 (Unidirectional Streams) / §9.1 (SETUP))。そのため
+/// 先頭 varint は消費せずに peek するだけにし、続く `recv_control_messages` に同じ varint を
+/// SETUP の Type として読ませる。
 async fn accept_control_stream(
     acceptor: &mut MoqRecvAcceptor,
     token: &CancellationToken,
@@ -1853,7 +1861,7 @@ async fn accept_control_stream(
         };
 
         let mut decoder = MessageDecoder::new(DEFAULT_MAX_CONTROL_MESSAGE_SIZE);
-        let stream_type = read_stream_type(&mut stream, &mut decoder).await?;
+        let stream_type = peek_stream_type(&mut stream, &mut decoder).await?;
         tracing::info!("MOQT peer uni stream opened: stream_type={stream_type:#x}");
         if stream_type == shiguredo_moqt::stream::SETUP_STREAM_TYPE {
             return Ok((stream, stream_type, decoder));
@@ -1864,13 +1872,15 @@ async fn accept_control_stream(
     }
 }
 
-/// uni stream の先頭から stream type varint を読む
-async fn read_stream_type(stream: &mut MoqRecvStream, decoder: &mut MessageDecoder) -> Result<u64> {
+/// uni stream の先頭の stream type varint を、デコーダのバッファを消費せずに読む
+///
+/// 制御ストリームでは先頭 varint が SETUP メッセージの Type を兼ねるため、消費すると
+/// 続く `recv_control_messages` が SETUP をデコードできなくなる。したがって
+/// `try_peek_varint` で値を得るだけにし、デコーダには varint を残す。
+async fn peek_stream_type(stream: &mut MoqRecvStream, decoder: &mut MessageDecoder) -> Result<u64> {
     let mut buf = [0u8; 64];
     for _ in 0..MAX_STREAM_TYPE_READS {
-        if let Some(stream_type) = decoder.try_decode_varint().map_err(|e| {
-            ErrorMessage::new(format!("stream type のデコードに失敗しました: {e:?}"))
-        })? {
+        if let Some(stream_type) = peek_control_stream_type(decoder)? {
             return Ok(stream_type);
         }
         let size = stream
@@ -1883,6 +1893,17 @@ async fn read_stream_type(stream: &mut MoqRecvStream, decoder: &mut MessageDecod
         decoder.push(&buf[..size]);
     }
     Err(ErrorMessage::new("stream type の varint が 8 バイトを超えました").into())
+}
+
+/// デコーダのバッファ先頭から制御ストリームの stream type を、消費せずに読む
+///
+/// 制御ストリームの先頭 varint は SETUP メッセージの Type (0x2F00) であるため、
+/// この値は `MessageDecoder::try_decode_message` が SETUP の Type として改めて読む。
+/// バッファを消費すると SETUP を 1 通としてデコードできなくなる。
+fn peek_control_stream_type(decoder: &MessageDecoder) -> Result<Option<u64>> {
+    decoder.try_peek_varint().map_err(|e| {
+        ErrorMessage::new(format!("stream type のデコードに失敗しました: {e:?}")).into()
+    })
 }
 
 /// 制御ストリームから読めたメッセージをすべて `Session` へ渡す
@@ -1916,10 +1937,12 @@ async fn drain_events(
     while let Some(event) = session.poll_event() {
         match event {
             SessionEvent::SendControl(message) => {
-                // SETUP は初期化時に送り終えているため、ここへ来るのは GOAWAY であり、
-                // stream type は stream の先頭に 1 回だけ前置する
+                // SETUP は初期化時に送り終えているため、ここへ来るのは GOAWAY である。
+                // 制御ストリームの先頭 varint は SETUP の Type (0x2F00) が stream type を兼ねて
+                // SETUP 送信時に 1 回だけ書かれているため、続く GOAWAY には stream type を
+                // 前置せず、メッセージ本体だけを書く
                 // (draft-ietf-moq-transport-23 §6.4.1 (Unidirectional Streams))。
-                // SETUP 送信時に前置済みのため、続く GOAWAY には前置しない
+                // ここで前置すると stream type がワイヤに 2 回現れる
                 // (draft-ietf-moq-transport-23 §9.2 (GOAWAY): GOAWAY は control stream 上で送る)
                 let bytes = message
                     .encode(session.peer_control_message_size_limit().bytes())
@@ -2561,5 +2584,40 @@ mod tests {
 
         let other = std::io::Error::other("connection failed");
         assert_eq!(stream_reset_code(&other), None);
+    }
+
+    /// 制御ストリームの stream type を peek しても SETUP をデコードできること
+    ///
+    /// 制御ストリームの先頭 varint は SETUP メッセージの Type (0x2F00) が stream type を
+    /// 兼ねる (draft-ietf-moq-transport-23 §6.4.1 (Unidirectional Streams) / §9.1 (SETUP))。
+    /// peek でバッファを消費すると SETUP を 1 通としてデコードできなくなる。
+    #[test]
+    fn control_stream_type_peek_keeps_setup_decodable() {
+        use shiguredo_moqt::message::Setup;
+
+        let encoded = encode_control_stream_setup(
+            &ControlMessage::Setup(Setup {
+                options: SetupOptions::new(),
+            }),
+            DEFAULT_MAX_CONTROL_MESSAGE_SIZE,
+        )
+        .expect("SETUP をエンコードできること");
+        let mut decoder = MessageDecoder::new(DEFAULT_MAX_CONTROL_MESSAGE_SIZE);
+        decoder.push(&encoded);
+
+        assert_eq!(
+            peek_control_stream_type(&decoder).expect("stream type を peek できること"),
+            Some(shiguredo_moqt::stream::SETUP_STREAM_TYPE),
+            "制御ストリームの先頭 varint は SETUP の Type であること"
+        );
+
+        let message = decoder
+            .try_decode_message()
+            .expect("制御メッセージをデコードできること")
+            .expect("SETUP が 1 通そろっていること");
+        assert!(
+            matches!(message, ControlMessage::Setup(_)),
+            "peek の後も SETUP の Type が読めること"
+        );
     }
 }
