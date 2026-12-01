@@ -19,15 +19,15 @@ Please read <https://github.com/shiguredo/oss/blob/master/README.en.md> before u
 
 | バイナリ | ディレクトリ | 対象 | 主な依存 |
 |---|---|---|---|
-| `zakuro` | `zakuro/` | Sora WebRTC SFU | libwebrtc (Sora Rust SDK)・DuckDB |
+| `zakuro` | `zakuro/` | Sora WebRTC SFU | libwebrtc (Sora Rust SDK)・ake |
 | `zakuro-moq` | `zakuro-moq/` | Sora MoQ (Media over QUIC 実装) のリレー | tobi-quic、tobi-webtransport、moqt-rs (`shiguredo_moqt`) |
 
 両者で共有する基盤 (統計・HTTP サーバー・JSON-RPC) は `zakuro-core/` に置いています。
 
-`zakuro` は仮想クライアントを複数起動し、フェイク映像・実デバイス映像・ Y4M・ MP4 パススルー・ WAV 音声を使って Sora へ接続できます。HTTP ヘルスチェック・ JSON-RPC・ DuckDB 統計出力も提供します。
-`zakuro-moq` は仮想クライアントごとに QUIC 接続を 1 本確立し、複数のトラックへ MOQT で object を送り続けます。libwebrtc も DuckDB も使いません。
+`zakuro` は仮想クライアントを複数起動し、フェイク映像・実デバイス映像・ Y4M・ MP4 パススルー・ WAV 音声を使って Sora へ接続できます。HTTP ヘルスチェック・ JSON-RPC・ Parquet 統計出力も提供します。
+`zakuro-moq` は仮想クライアントごとに QUIC 接続を 1 本確立し、複数のトラックへ MOQT で object を送り続けます。libwebrtc も Parquet 出力も使いません。
 
-C++ 版との対応表・実装状況は `docs/ZAKURO.md`、DuckDB のスキーマは `docs/DUCKDB.md` を参照してください。
+C++ 版との対応表・実装状況は `docs/ZAKURO.md`、Parquet ストアのスキーマは `docs/PARQUET.md` を参照してください。
 
 ## 主な機能 (`zakuro`)
 
@@ -40,7 +40,7 @@ C++ 版との対応表・実装状況は `docs/ZAKURO.md`、DuckDB のスキー�
 - DataChannel メッセージング・サイマルキャスト・スポットライト
 - 再接続シナリオ
 - mTLS・TLS 検証スキップ
-- DuckDB 統計出力・JSONC 設定ファイル・lint / fmt サブコマンド
+- Parquet 統計出力・JSONC 設定ファイル・lint / fmt サブコマンド
 - HTTP API (`GET /.ok` / `POST /rpc` / `GetVersion`)・ログレベル制御
 
 ## 必要環境
@@ -55,11 +55,9 @@ C++ 版との対応表・実装状況は `docs/ZAKURO.md`、DuckDB のスキー�
 
 | 依存 | 取得元 | リンク方法 | 実行時依存 |
 |---|---|---|---|
-| DuckDB | prebuilt の**共有ライブラリ**をダウンロード | 共有 | あり |
 | libwebrtc | 時雨堂の prebuilt の**静的ライブラリ**をダウンロード | 静的 | なし |
 | Opus | 時雨堂の prebuilt の**静的ライブラリ**をダウンロード | 静的 | なし |
 
-- DuckDB は `duckdb` の `download-lib` feature と `.cargo/config.toml` の `DUCKDB_DOWNLOAD_LIB` で prebuilt をダウンロードしてリンクします。cargo はリポジトリ内の config を読むため、**clone したディレクトリ内でのビルド**でしか効きません
 - libwebrtc の prebuilt は ubuntu 22.04 / 24.04 / 26.04 と Raspberry Pi OS 向けです。それ以外は `WEBRTC_C_TARGET` にターゲット名を設定してください
 - macOS は Apple Silicon のみ対応です。Intel Mac 向けの prebuilt はありません
 
@@ -74,7 +72,7 @@ C++ 版との対応表・実装状況は `docs/ZAKURO.md`、DuckDB のスキー�
 
 ## インストール
 
-GitHub Releases から環境に合うアーカイブを展開します。DuckDB の共有ライブラリは同梱されているため、追加の環境変数は不要です。アーカイブ名は `zakuro-<バージョン>-<プラットフォーム>-<アーキテクチャ>.tar.gz` です。
+GitHub Releases から環境に合うアーカイブを展開します。アーカイブ名は `zakuro-<バージョン>-<プラットフォーム>-<アーキテクチャ>.tar.gz` です。
 
 ```bash
 # 例: ubuntu-24.04 x86_64
@@ -94,7 +92,7 @@ cargo run -- --help           # cargo 経由で実行する
 ./target/debug/zakuro --help  # ビルドした実行ファイルを直接実行する
 ```
 
-ビルドした実行ファイルには DuckDB 共有ライブラリの探索パス (rpath) が埋め込まれるため、追加の環境変数なしで直接起動できます。
+実行ファイルは共有ライブラリに依存しないため、追加の環境変数なしで直接起動できます。
 
 ## 動作確認済み環境
 
@@ -520,9 +518,9 @@ reconnect シナリオは「切断してすぐ再接続 → 1-5 秒のランダ�
 | `--insecure` | TLS 証明書検証をスキップ |
 | `--log-level` | `verbose` / `info` / `warning` / `error` / `none` (デフォルト: `info`) |
 | `--log-suppress` | 抑制するログの部分文字列 (カンマ区切り、メッセージ本体または発生元ファイル名に部分一致) |
-| `--duckdb-output-dir` | DuckDB ファイルの出力ディレクトリ |
-| `--duckdb-interval` | DuckDB への統計書き込み間隔 (秒、デフォルト: 1.0) |
-| `--no-duckdb-output` | DuckDB への統計情報出力を無効化 |
+| `--parquet-output-dir` | Parquet ストアの出力ディレクトリ |
+| `--parquet-interval` | Parquet への統計書き込み間隔 (秒、デフォルト: 1.0) |
+| `--no-parquet-output` | Parquet への統計情報出力を無効化 |
 | `--summary-json` | 試験全体の集計結果を書く JSON ファイルのパス |
 | `--threshold-success-rate` | 成功接続率の下限 (0.0 から 1.0) |
 | `--threshold-connect-time-p95-ms` | 接続確立までの所要時間 p95 の上限 (ミリ秒) |
@@ -604,8 +602,8 @@ JSONC では `sora` オブジェクトの中に書きます。
 
 接続の合否は、確立とメディアの観測から判定します。有効な種別のメディアが流れていない
 接続は失敗とし、統計サンプルが取れなかった接続と確立直後に終了した接続は判定不能として
-成功接続率の分母から外します。判定に使う観測の詳細は DuckDB の統計出力 (`connection_lifecycle`
-テーブル) と同じで、`docs/DUCKDB.md` にまとめています。
+成功接続率の分母から外します。判定に使う観測の詳細は Parquet 統計出力 (`connection_lifecycle`
+テーブル) と同じで、`docs/PARQUET.md` にまとめています。
 
 ```console
 $ ./target/release/zakuro --summary-json summary.json ...
@@ -644,7 +642,7 @@ $ ./target/release/zakuro \
 `--threshold-warmup` を指定すると、試験開始から指定した秒数が経過する前に終了した接続を
 集計から除外します。`--vcs-hatch-rate` で仮想クライアントを徐々に増やす場合、立ち上がり
 期間の接続は負荷が目標に達していないため、合否がぶれます。除外した接続は
-`warmup_excluded` に数え、DuckDB の `connection_lifecycle` には記録したままにします。
+`warmup_excluded` に数え、Parquet の `connection_lifecycle` には記録したままにします。
 
 しきい値を指定したのに判定に必要なデータが無い場合 (接続を 1 本も判定できなかった、
 確立できた接続が 1 本も無かったなど) は、満たしたとはみなしません。測定できなかった試験が

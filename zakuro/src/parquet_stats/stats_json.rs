@@ -17,16 +17,17 @@ use super::rows::{
     RtcStatsRemoteOutboundRtpRow, RtcStatsTransportRow, StatsSample,
 };
 
-/// DuckDB ファイル名 `zakuro_{YYYYMMDD}_{HHMMSS}_{mmm}.db` を UTC で生成する
+/// ake のセッション名 `zakuro_{YYYYMMDD}_{HHMMSS}_{mmm}` を UTC で生成する
 ///
 /// `jiff` クレートで UTC 暦時刻を整形する。`mmm` はミリ秒 3 桁。
-pub(crate) fn generate_filename() -> String {
+/// セッション名は Parquet ストアの中のディレクトリ名になる。
+pub(crate) fn generate_session_name() -> String {
     let ts = jiff::Timestamp::now();
     let date = ts.strftime("%Y%m%d").to_string();
     let time = ts.strftime("%H%M%S").to_string();
     // ミリ秒部分は subsec 経由で取り出す
     let millis = ts.as_millisecond() % 1000;
-    format!("zakuro_{date}_{time}_{millis:03}.db")
+    format!("zakuro_{date}_{time}_{millis:03}")
 }
 
 // ============================================================================
@@ -174,7 +175,7 @@ pub(crate) fn parse_rtc_stats(
     };
     let Ok(json) = RawJsonOwned::parse(stats_text) else {
         rtc_log_warning!(
-            "[i{}/vc-{}][duckdb] get_stats JSON parse failed",
+            "[i{}/vc-{}][parquet] get_stats JSON parse failed",
             instance_id,
             vc_id
         );
@@ -183,7 +184,7 @@ pub(crate) fn parse_rtc_stats(
     // RTCStats は配列の形で返る (Sora SDK の get_stats 仕様)
     let Ok(arr) = json.value().to_array() else {
         rtc_log_warning!(
-            "[i{}/vc-{}][duckdb] get_stats JSON is not an array",
+            "[i{}/vc-{}][parquet] get_stats JSON is not an array",
             instance_id,
             vc_id
         );
@@ -325,7 +326,10 @@ pub(crate) fn parse_rtc_stats(
                     .lock()
                     .expect("UNKNOWN_TYPES mutex poisoned");
                 if set.insert(other.to_string()) {
-                    rtc_log_warning!("[duckdb] unknown rtc stats type seen first time: {}", other);
+                    rtc_log_warning!(
+                        "[parquet] unknown rtc stats type seen first time: {}",
+                        other
+                    );
                 }
                 false
             }
@@ -881,9 +885,9 @@ fn common_json(c: &crate::args::CommonArgs) -> impl DisplayJson + '_ {
             if c.client_key.is_some() {
                 f.member("client_key", MaskedJson)?;
             }
-            f.member("duckdb_output_dir", c.duckdb_output_dir.as_str())?;
-            f.member("duckdb_interval", c.duckdb_interval)?;
-            f.member("no_duckdb_output", c.no_duckdb_output)?;
+            f.member("parquet_output_dir", c.parquet_output_dir.as_str())?;
+            f.member("parquet_interval", c.parquet_interval)?;
+            f.member("no_parquet_output", c.no_parquet_output)?;
             if let Some(ref p) = c.summary_json {
                 f.member("summary_json", p)?;
             }
@@ -1065,15 +1069,8 @@ fn instance_json(i: &crate::args::InstanceArgs) -> impl DisplayJson + '_ {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
+    use crate::parquet_stats::module::clear_unknown_types_for_test;
     use std::time::SystemTime;
-
-    use duckdb::Connection;
-
-    use crate::duckdb_stats::{
-        WriteCommand, clear_unknown_types_for_test, schema::SCHEMA_SQL, writer::flush_writes,
-    };
-
     /// 未知 RTCStats type の集合 (UNKNOWN_TYPES) を触るテストを直列化するミューテックス
     ///
     /// dispatch_stats の UNKNOWN_TYPES 集合 (global static) を操作するテスト同士が
@@ -1081,23 +1078,18 @@ mod tests {
     /// ロックでテストを直列化する。
     static UNKNOWN_TYPES_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    /// 一時ディレクトリに `.db` ファイルを作りスキーマを投入するヘルパー
-    fn setup_db() -> (tempfile::TempDir, Connection) {
-        let dir = tempfile::TempDir::new().expect("一時ディレクトリの作成に失敗");
-        let path = dir.path().join("test.db");
-        let conn = Connection::open(&path).expect("DuckDB open に失敗");
-        conn.execute_batch(SCHEMA_SQL).expect("スキーマ投入に失敗");
-        (dir, conn)
-    }
-
     // ---- B. RTCStats JSON 振り分け ----
 
+    /// すべての既知 type を含む RTCStats JSON をパースし、行ごとに正しい
+    /// 振り分け先へ入ることを検証する
+    ///
+    /// Parquet への追加と読み返しは writer.rs の統合テストで確認するため、
+    /// ここではパース結果そのものを検証する。
     #[test]
-    fn parse_rtc_stats_inserts_known_types() {
+    fn parse_rtc_stats_splits_known_types() {
         let _guard = UNKNOWN_TYPES_TEST_LOCK
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        let (_dir, conn) = setup_db();
         let ids = ConnectionIds {
             connection_id: "c1".into(),
             session_id: "s1".into(),
@@ -1123,83 +1115,116 @@ mod tests {
         let parsed = parse_rtc_stats(0, 0, "ch", &ids, stats, SystemTime::now());
         assert_eq!(
             parsed.known_count, 14,
-            "既知 type 14 種が投入されるべき (stream は未対応)"
+            "既知 type 14 種が振り分けられるべき (stream は未対応)"
         );
 
-        let mut controls: Vec<WriteCommand> = parsed
-            .codecs
-            .into_iter()
-            .map(|row| WriteCommand::InsertRtcStatsCodec(Box::new(row)))
-            .collect();
-        controls.extend(
-            parsed
-                .local_candidates
-                .into_iter()
-                .map(|row| WriteCommand::InsertRtcStatsLocalCandidate(Box::new(row))),
+        // codec と ICE 候補と証明書は制御チャネル行として分離される
+        assert_eq!(parsed.codecs.len(), 1, "codec 行は 1 行であること");
+        assert_eq!(
+            parsed.local_candidates.len(),
+            1,
+            "ローカル候補は 1 行であること"
         );
-        controls.extend(
-            parsed
-                .remote_candidates
-                .into_iter()
-                .map(|row| WriteCommand::InsertRtcStatsRemoteCandidate(Box::new(row))),
+        assert_eq!(
+            parsed.remote_candidates.len(),
+            1,
+            "リモート候補は 1 行であること"
         );
-        controls.extend(
-            parsed
-                .certificates
-                .into_iter()
-                .map(|row| WriteCommand::InsertRtcStatsCertificate(Box::new(row))),
+        assert_eq!(
+            parsed.certificates.len(),
+            1,
+            "証明書の識別子は 1 行であること"
         );
-        let mut pending = HashMap::new();
-        pending.insert((0, 0), parsed.sample);
-        flush_writes(&conn, &controls, &pending).expect("バルク INSERT に失敗");
-        for (table, n) in [
-            ("rtc_stats_codec", 1),
-            ("rtc_stats_inbound_rtp", 1),
-            ("rtc_stats_outbound_rtp", 1),
-            ("rtc_stats_media_source", 1),
-            ("rtc_stats_remote_inbound_rtp", 1),
-            ("rtc_stats_remote_outbound_rtp", 1),
-            ("rtc_stats_data_channel", 1),
-            ("rtc_stats_transport", 1),
-            ("rtc_stats_candidate_pair", 1),
-            ("rtc_stats_local_candidate", 1),
-            ("rtc_stats_remote_candidate", 1),
-            ("rtc_stats_certificate", 1),
-            ("rtc_stats_peer_connection", 1),
-            ("rtc_stats_media_playout", 1),
-        ] {
-            let count: i64 = conn
-                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
-                    row.get(0)
-                })
-                .expect("カウント取得に失敗");
-            assert_eq!(count, n, "{table} に {n} 行あるべき");
-        }
-        let bitrate: f64 = conn
-            .query_row(
-                "SELECT available_outgoing_bitrate FROM rtc_stats_candidate_pair",
-                [],
-                |row| row.get(0),
-            )
-            .expect("available_outgoing_bitrate の取得に失敗");
-        assert_eq!(bitrate, 2_500_000.0, "候補ペアの可用帯域が記録されること");
-        let stored_cert: String = conn
-            .query_row(
-                "SELECT COALESCE(fingerprint, '') FROM rtc_stats_certificate",
-                [],
-                |row| row.get(0),
-            )
-            .expect("fingerprint の取得に失敗");
-        assert_eq!(stored_cert, "AA:BB", "証明書は fingerprint だけ残ること");
-        let cert_columns: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM information_schema.columns \
-                 WHERE table_name = 'rtc_stats_certificate' AND column_name = 'base64_certificate'",
-                [],
-                |row| row.get(0),
-            )
-            .expect("列一覧の取得に失敗");
-        assert_eq!(cert_columns, 0, "証明書本体の列は無いこと");
+
+        // 証明書は fingerprint だけを残し、本体 (base64Certificate) は入らない
+        let cert = &parsed.certificates[0];
+        assert_eq!(
+            cert.fingerprint.as_deref(),
+            Some("AA:BB"),
+            "証明書は fingerprint だけ残ること"
+        );
+        assert_eq!(
+            cert.fingerprint_algorithm.as_deref(),
+            Some("sha-256"),
+            "fingerprint のアルゴリズムが記録されること"
+        );
+
+        // 毎サンプル書く統計行はサンプルへ振り分けられる
+        let sample = &parsed.sample;
+        assert_eq!(sample.inbound.len(), 1, "inbound-rtp は 1 行であること");
+        assert_eq!(sample.outbound.len(), 1, "outbound-rtp は 1 行であること");
+        assert_eq!(
+            sample.media_source.len(),
+            1,
+            "media-source は 1 行であること"
+        );
+        assert_eq!(
+            sample.remote_inbound.len(),
+            1,
+            "remote-inbound-rtp は 1 行であること"
+        );
+        assert_eq!(
+            sample.remote_outbound.len(),
+            1,
+            "remote-outbound-rtp は 1 行であること"
+        );
+        assert_eq!(
+            sample.data_channel.len(),
+            1,
+            "data-channel は 1 行であること"
+        );
+        assert_eq!(sample.transport.len(), 1, "transport は 1 行であること");
+        assert_eq!(
+            sample.candidate_pair.len(),
+            1,
+            "candidate-pair は 1 行であること"
+        );
+        assert_eq!(
+            sample.peer_connection.len(),
+            1,
+            "peer-connection は 1 行であること"
+        );
+        assert_eq!(
+            sample.media_playout.len(),
+            1,
+            "media-playout は 1 行であること"
+        );
+
+        // 共通列 (instance_id / channel_id / connection_id / session_id) が埋まること
+        let inbound = &sample.inbound[0];
+        assert_eq!(inbound.instance_id, 0, "instance_id が記録されること");
+        assert_eq!(inbound.channel_id, "ch", "channel_id が記録されること");
+        assert_eq!(
+            inbound.connection_id, "c1",
+            "connection_id が記録されること"
+        );
+        assert_eq!(inbound.session_id, "s1", "session_id が記録されること");
+        assert_eq!(inbound.stats_type, "inbound-rtp", "type が記録されること");
+        assert_eq!(inbound.id, "I1", "id が記録されること");
+        assert_eq!(
+            inbound.packets_received,
+            Some(10),
+            "packetsReceived が記録されること"
+        );
+
+        // 候補ペアの値
+        let pair = &sample.candidate_pair[0];
+        assert_eq!(
+            pair.available_outgoing_bitrate,
+            Some(2_500_000.0),
+            "候補ペアの可用帯域が記録されること"
+        );
+        assert_eq!(pair.nominated, Some(true), "nominated が記録されること");
+
+        // 共通列が他のテーブルにも埋まること
+        assert_eq!(
+            sample.outbound[0].connection_id, "c1",
+            "outbound にも connection_id が記録されること"
+        );
+        assert_eq!(
+            parsed.codecs[0].connection_id, "c1",
+            "codec にも connection_id が記録されること"
+        );
     }
 
     #[test]
@@ -1247,9 +1272,9 @@ mod tests {
             insecure: false,
             client_cert: Some("/secret/cert.pem".into()),
             client_key: Some("/secret/key.pem".into()),
-            duckdb_output_dir: ".".into(),
-            duckdb_interval: 1.0,
-            no_duckdb_output: false,
+            parquet_output_dir: ".".into(),
+            parquet_interval: 1.0,
+            no_parquet_output: false,
             summary_json: None,
             threshold_success_rate: None,
             threshold_connect_time_p95_ms: None,
@@ -1340,9 +1365,9 @@ mod tests {
             insecure: false,
             client_cert: None,
             client_key: None,
-            duckdb_output_dir: ".".into(),
-            duckdb_interval: 1.0,
-            no_duckdb_output: false,
+            parquet_output_dir: ".".into(),
+            parquet_interval: 1.0,
+            no_parquet_output: false,
             summary_json: None,
             threshold_success_rate: None,
             threshold_connect_time_p95_ms: None,
@@ -1444,9 +1469,9 @@ mod tests {
             insecure: false,
             client_cert: None,
             client_key: None,
-            duckdb_output_dir: ".".into(),
-            duckdb_interval: 1.0,
-            no_duckdb_output: false,
+            parquet_output_dir: ".".into(),
+            parquet_interval: 1.0,
+            no_parquet_output: false,
             summary_json: None,
             threshold_success_rate: None,
             threshold_connect_time_p95_ms: None,
@@ -1530,9 +1555,9 @@ mod tests {
             insecure: false,
             client_cert: None,
             client_key: None,
-            duckdb_output_dir: ".".into(),
-            duckdb_interval: 1.0,
-            no_duckdb_output: false,
+            parquet_output_dir: ".".into(),
+            parquet_interval: 1.0,
+            no_parquet_output: false,
             summary_json: None,
             threshold_success_rate: None,
             threshold_connect_time_p95_ms: None,
@@ -1619,9 +1644,9 @@ mod tests {
             insecure: false,
             client_cert: None,
             client_key: None,
-            duckdb_output_dir: ".".into(),
-            duckdb_interval: 1.0,
-            no_duckdb_output: false,
+            parquet_output_dir: ".".into(),
+            parquet_interval: 1.0,
+            no_parquet_output: false,
             summary_json: None,
             threshold_success_rate: None,
             threshold_connect_time_p95_ms: None,
@@ -1737,19 +1762,19 @@ mod tests {
         assert!(parse_offer_ids("{not json").is_none());
     }
 
-    // ---- ファイル名生成 ----
+    // ---- セッション名生成 ----
 
     #[test]
-    fn generate_filename_matches_pattern() {
-        let name = generate_filename();
-        // zakuro_YYYYMMDD_HHMMSS_mmm.db 形式
+    fn generate_session_name_matches_pattern() {
+        let name = generate_session_name();
+        // zakuro_YYYYMMDD_HHMMSS_mmm 形式 (ake のセッション名は ASCII 英数字と _ のみ)
         assert!(
-            name.starts_with("zakuro_") && name.ends_with(".db"),
-            "ファイル名が期待する前置/拡張子でない: {name}"
+            name.starts_with("zakuro_"),
+            "セッション名が期待する前置でない: {name}"
         );
-        // セパレータ _ で 5 区画 (zakuro, date, time, millis, db)
-        let parts: Vec<&str> = name.trim_end_matches(".db").split('_').collect();
-        assert_eq!(parts.len(), 4, "ファイル名の区画数が期待と違う: {name}");
+        // セパレータ _ で 4 区画 (zakuro, date, time, millis)
+        let parts: Vec<&str> = name.split('_').collect();
+        assert_eq!(parts.len(), 4, "セッション名の区画数が期待と違う: {name}");
         assert_eq!(parts[1].len(), 8, "日付部分は 8 桁のべき: {name}");
         assert_eq!(parts[2].len(), 6, "時刻部分は 6 桁のべき: {name}");
         assert_eq!(parts[3].len(), 3, "ミリ秒部分は 3 桁のべき: {name}");

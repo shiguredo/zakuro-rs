@@ -15,17 +15,15 @@ name = "zakuro"
 path = "src/main.rs"
 
 [dependencies]
+# Sans I/O 追記専用ストレージエンジン (統計記録を Parquet ファイルとして出力する)
+# canary は仕様が変わる可能性が高いため、バージョンを固定する
+ake = "2026.1.0-canary.1"
 # CLI 診断メッセージのソース注釈表示
 annotate-snippets = "0.12"
 # 暗号ライブラリ (乱数生成に利用)
 aws-lc-rs = "1.18"
-# DuckDB バインディング (統計記録に利用)
-# bundled は CI でビルド時間 30 分以上かかるため使用しない
-# prebuilt ダウンロードは download-lib feature で有効化する
-# (libduckdb-sys 1.20000 以降が Cargo 1.100 の build directory 配置に対応する)
-duckdb = { version = "1.20001", default-features = false, features = ["download-lib"] }
 
-# UTC タイムスタンプ整形 (DuckDB ファイル名生成用)
+# UTC タイムスタンプ整形 (Parquet ストアのディレクトリ名生成用)
 jiff = "1.0"
 # 共有クレート (zakuro-core) のログファサードの受け口
 log = "0.4"
@@ -60,12 +58,6 @@ zakuro-core = { path = "../zakuro-core" }
 # 複数キーを持つ依存はインラインテーブルではなくテーブルセクションで記述する。
 # tombi は行長超過のインラインテーブルを複数行に展開するが、複数行インラインテーブルは
 # TOML 1.1 の機能であり cargo がマニフェストを解析できない場合がある。
-
-# build.rs が DEP_DUCKDB_INCLUDE から prebuilt DuckDB の配置を取得し、rpath に追加する。
-# バージョンは duckdb が要求する libduckdb-sys と揃える。
-[dependencies.libduckdb-sys]
-version = "1.20001"
-default-features = false
 
 # 非同期ランタイム
 [dependencies.tokio]

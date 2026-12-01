@@ -9,7 +9,7 @@ use crate::error::{ErrorMessage, Result};
 use crate::ice_server::IceAddressFamily;
 use crate::scenario::ScenarioType;
 
-/// プロセス全体で共有する設定 (HTTP サーバー / Ctrl+C ハンドラ / OpenH264 ライブラリ / mTLS / DuckDB 等)
+/// プロセス全体で共有する設定 (HTTP サーバー / Ctrl+C ハンドラ / OpenH264 ライブラリ / mTLS / Parquet 等)
 #[derive(Debug, Clone)]
 pub(crate) struct CommonArgs {
     pub(crate) instance_hatch_rate: f64,
@@ -19,12 +19,12 @@ pub(crate) struct CommonArgs {
     pub(crate) insecure: bool,
     pub(crate) client_cert: Option<String>,
     pub(crate) client_key: Option<String>,
-    /// DuckDB ファイルの出力ディレクトリ (デフォルトはカレントディレクトリ)
-    pub(crate) duckdb_output_dir: String,
-    /// DuckDB への統計書き込み間隔 (秒)
-    pub(crate) duckdb_interval: f64,
-    /// DuckDB 出力を無効化する (`--no-duckdb-output`)
-    pub(crate) no_duckdb_output: bool,
+    /// Parquet ストアの出力ディレクトリ (デフォルトはカレントディレクトリ)
+    pub(crate) parquet_output_dir: String,
+    /// Parquet への統計書き込み間隔 (秒)
+    pub(crate) parquet_interval: f64,
+    /// Parquet 出力を無効化する (`--no-parquet-output`)
+    pub(crate) no_parquet_output: bool,
     /// 試験全体の集計結果を書く JSON ファイルのパス (`--summary-json`)
     pub(crate) summary_json: Option<String>,
     /// 成功接続率の下限 (`--threshold-success-rate`、未指定なら判定しない)
@@ -127,9 +127,9 @@ fn is_common_key(key: &str) -> bool {
             | "insecure"
             | "client-cert"
             | "client-key"
-            | "duckdb-output-dir"
-            | "duckdb-interval"
-            | "no-duckdb-output"
+            | "parquet-output-dir"
+            | "parquet-interval"
+            | "no-parquet-output"
             | "summary-json"
             | "threshold-success-rate"
             | "threshold-connect-time-p95-ms"
@@ -154,7 +154,7 @@ fn is_flag(key: &str) -> bool {
     matches!(
         key,
         "insecure"  // CommonArgs
-            | "no-duckdb-output"  // CommonArgs
+            | "no-parquet-output"  // CommonArgs
             | "show-video-codec-capability"  // CommonArgs
             | "no-video-device"  // InstanceArgs
             | "no-audio-device"  // InstanceArgs
@@ -1010,25 +1010,25 @@ fn parse_common_args(program_name: &str, argv: Vec<String>) -> Result<(CommonArg
             Ok(path)
         })?;
 
-    // --no-duckdb-output は単独フラグ
-    let no_duckdb_output = noargs::flag("no-duckdb-output")
-        .doc("Disable DuckDB stats output")
+    // --no-parquet-output は単独フラグ
+    let no_parquet_output = noargs::flag("no-parquet-output")
+        .doc("Disable Parquet stats output")
         .take(&mut args)
         .is_present();
 
-    // --duckdb-output-dir は値付きオプション
-    // `--no-duckdb-output` 指定時はディレクトリ存在検証をスキップする (優先されるため)
-    // 明示指定されたかは `dir_presented` フラグで記録し、あとで --no-duckdb-output 併用を警告する
+    // --parquet-output-dir は値付きオプション
+    // `--no-parquet-output` 指定時はディレクトリ存在検証をスキップする (優先されるため)
+    // 明示指定されたかは `dir_presented` フラグで記録し、あとで --no-parquet-output 併用を警告する
     let mut dir_presented = false;
-    let duckdb_output_dir: String = noargs::opt("duckdb-output-dir")
-        .doc("DuckDB file output directory (default: current directory)")
+    let parquet_output_dir: String = noargs::opt("parquet-output-dir")
+        .doc("Parquet store output directory (default: current directory)")
         .example(".")
         .take(&mut args)
         .present_and_then(|o| {
             dir_presented = true;
             let dir = o.value().to_string();
-            if !help_mode && !no_duckdb_output && !std::path::Path::new(&dir).is_dir() {
-                return Err("duckdb-output-dir: directory not found");
+            if !help_mode && !no_parquet_output && !std::path::Path::new(&dir).is_dir() {
+                return Err("parquet-output-dir: directory not found");
             }
             Ok(dir)
         })?
@@ -1112,19 +1112,19 @@ fn parse_common_args(program_name: &str, argv: Vec<String>) -> Result<(CommonArg
         })?
         .unwrap_or(0.0);
 
-    // --duckdb-interval は 0.1 以上 86400 以下の inclusive 範囲
+    // --parquet-interval は 0.1 以上 86400 以下の inclusive 範囲
     let mut interval_presented = false;
-    let duckdb_interval: f64 = noargs::opt("duckdb-interval")
-        .doc("DuckDB stats write interval (seconds, default: 1.0)")
+    let parquet_interval: f64 = noargs::opt("parquet-interval")
+        .doc("Parquet stats write interval (seconds, default: 1.0)")
         .take(&mut args)
         .present_and_then(|o| {
             interval_presented = true;
             let v: f64 = o
                 .value()
                 .parse()
-                .map_err(|_| "duckdb-interval は 0.1 から 86400 の範囲で指定してください")?;
+                .map_err(|_| "parquet-interval は 0.1 から 86400 の範囲で指定してください")?;
             if !(0.1..=86400.0).contains(&v) {
-                return Err("duckdb-interval は 0.1 から 86400 の範囲で指定してください");
+                return Err("parquet-interval は 0.1 から 86400 の範囲で指定してください");
             }
             Ok(v)
         })?
@@ -1166,10 +1166,10 @@ fn parse_common_args(program_name: &str, argv: Vec<String>) -> Result<(CommonArg
         .doc("Show video codec capability and exit")
         .take(&mut args);
 
-    // --no-duckdb-output と他の --duckdb-* 引数の併用検知
-    // (引数の登場順を問わず --no-duckdb-output が指定されていれば警告 1 回)
-    if no_duckdb_output && (dir_presented || interval_presented) {
-        rtc_log_warning!("--no-duckdb-output specified, ignoring other --duckdb-* options");
+    // --no-parquet-output と他の --parquet-* 引数の併用検知
+    // (引数の登場順を問わず --no-parquet-output が指定されていれば警告 1 回)
+    if no_parquet_output && (dir_presented || interval_presented) {
+        rtc_log_warning!("--no-parquet-output specified, ignoring other --parquet-* options");
     }
 
     let help = args.finish()?.unwrap_or_default();
@@ -1186,9 +1186,9 @@ fn parse_common_args(program_name: &str, argv: Vec<String>) -> Result<(CommonArg
                 insecure,
                 client_cert,
                 client_key,
-                duckdb_output_dir,
-                duckdb_interval,
-                no_duckdb_output,
+                parquet_output_dir,
+                parquet_interval,
+                no_parquet_output,
                 summary_json,
                 threshold_success_rate,
                 threshold_connect_time_p95_ms,
@@ -1226,9 +1226,9 @@ fn parse_common_args(program_name: &str, argv: Vec<String>) -> Result<(CommonArg
             insecure,
             client_cert,
             client_key,
-            duckdb_output_dir,
-            duckdb_interval,
-            no_duckdb_output,
+            parquet_output_dir,
+            parquet_interval,
+            no_parquet_output,
             summary_json,
             threshold_success_rate,
             threshold_connect_time_p95_ms,
@@ -2540,29 +2540,29 @@ mod tests {
         );
     }
 
-    // ---- DuckDB 系引数のテスト ----
+    // ---- Parquet 系引数のテスト ----
 
-    /// DuckDB 引数を含む argv を CommonArgs 用に組み立てる
+    /// Parquet 引数を含む argv を CommonArgs 用に組み立てる
     /// (instance 側は最小限の sora argv を別途用意する)
-    fn common_duckdb_argv(dir: &str, interval: &str, no_output: bool) -> Vec<String> {
+    fn common_parquet_argv(dir: &str, interval: &str, no_output: bool) -> Vec<String> {
         let mut v: Vec<String> = Vec::new();
         if !dir.is_empty() {
-            v.push("--duckdb-output-dir".into());
+            v.push("--parquet-output-dir".into());
             v.push(dir.into());
         }
         if !interval.is_empty() {
-            v.push("--duckdb-interval".into());
+            v.push("--parquet-interval".into());
             v.push(interval.into());
         }
         if no_output {
-            v.push("--no-duckdb-output".into());
+            v.push("--no-parquet-output".into());
         }
         v
     }
 
     #[test]
-    fn duckdb_output_dir_defaults_to_current_directory() {
-        // --duckdb-output-dir 未指定時はカレントディレクトリ "." になる
+    fn parquet_output_dir_defaults_to_current_directory() {
+        // --parquet-output-dir 未指定時はカレントディレクトリ "." になる
         let (common, _instances) = parse_args_from_argv(
             "zakuro",
             Vec::new(),
@@ -2572,14 +2572,14 @@ mod tests {
         )
         .expect("有効な argv のパースに失敗してはならない");
         assert_eq!(
-            common.duckdb_output_dir, ".",
+            common.parquet_output_dir, ".",
             "未指定時はカレントディレクトリになるべき"
         );
     }
 
     #[test]
-    fn duckdb_interval_defaults_to_one_second() {
-        // --duckdb-interval 未指定時は 1.0 になる
+    fn parquet_interval_defaults_to_one_second() {
+        // --parquet-interval 未指定時は 1.0 になる
         let (common, _instances) = parse_args_from_argv(
             "zakuro",
             Vec::new(),
@@ -2588,28 +2588,28 @@ mod tests {
             Vec::new(),
         )
         .expect("有効な argv のパースに失敗してはならない");
-        assert_eq!(common.duckdb_interval, 1.0, "未指定時は 1.0 になるべき");
+        assert_eq!(common.parquet_interval, 1.0, "未指定時は 1.0 になるべき");
     }
 
     #[test]
-    fn duckdb_no_output_flag_parses() {
-        // --no-duckdb-output 単独フラグのパース
+    fn parquet_no_output_flag_parses() {
+        // --no-parquet-output 単独フラグのパース
         let (common, _instances) = parse_args_from_argv(
             "zakuro",
-            common_duckdb_argv("", "", true),
+            common_parquet_argv("", "", true),
             Vec::new(),
             vec![minimal_sora_argv()],
             Vec::new(),
         )
         .expect("有効な argv のパースに失敗してはならない");
         assert!(
-            common.no_duckdb_output,
-            "no_duckdb_output が true になるべき"
+            common.no_parquet_output,
+            "no_parquet_output が true になるべき"
         );
     }
 
     #[test]
-    fn duckdb_interval_boundary_values_accepted() {
+    fn parquet_interval_boundary_values_accepted() {
         // 0.1 と 86400 は inclusive 範囲なので受け入れる
         let dir = tempfile::TempDir::new()
             .expect("一時ディレクトリの作成に失敗")
@@ -2618,22 +2618,22 @@ mod tests {
         for &val in &["0.1", "86400"] {
             let (common, _instances) = parse_args_from_argv(
                 "zakuro",
-                common_duckdb_argv(&dir_str, val, false),
+                common_parquet_argv(&dir_str, val, false),
                 Vec::new(),
                 vec![minimal_sora_argv()],
                 Vec::new(),
             )
-            .unwrap_or_else(|_| panic!("duckdb-interval={val} は受け入れられるべき"));
+            .unwrap_or_else(|_| panic!("parquet-interval={val} は受け入れられるべき"));
             assert_eq!(
-                common.duckdb_interval.to_string(),
+                common.parquet_interval.to_string(),
                 val,
-                "duckdb-interval={val} が正しくパースされていない"
+                "parquet-interval={val} が正しくパースされていない"
             );
         }
     }
 
     #[test]
-    fn duckdb_interval_out_of_range_rejected() {
+    fn parquet_interval_out_of_range_rejected() {
         // 0.099 と 86400.1 は範囲外なのでエラー
         let dir = tempfile::TempDir::new()
             .expect("一時ディレクトリの作成に失敗")
@@ -2642,22 +2642,22 @@ mod tests {
         for &val in &["0.099", "86400.1"] {
             let err = parse_args_from_argv(
                 "zakuro",
-                common_duckdb_argv(&dir_str, val, false),
+                common_parquet_argv(&dir_str, val, false),
                 Vec::new(),
                 vec![minimal_sora_argv()],
                 Vec::new(),
             )
-            .expect_err(&format!("duckdb-interval={val} は拒否されるべき"));
+            .expect_err(&format!("parquet-interval={val} は拒否されるべき"));
             let msg = format!("{err}");
             assert!(
-                msg.contains("duckdb-interval"),
-                "エラーメッセージに duckdb-interval が含まれていない: {msg}"
+                msg.contains("parquet-interval"),
+                "エラーメッセージに parquet-interval が含まれていない: {msg}"
             );
         }
     }
 
     #[test]
-    fn duckdb_output_dir_missing_rejected() {
+    fn parquet_output_dir_missing_rejected() {
         // 存在しないディレクトリはエラー
         let dir = tempfile::TempDir::new()
             .expect("一時ディレクトリの作成に失敗")
@@ -2666,7 +2666,7 @@ mod tests {
         let missing_str = missing.to_string_lossy().to_string();
         let err = parse_args_from_argv(
             "zakuro",
-            common_duckdb_argv(&missing_str, "", false),
+            common_parquet_argv(&missing_str, "", false),
             Vec::new(),
             vec![minimal_sora_argv()],
             Vec::new(),
@@ -2674,46 +2674,46 @@ mod tests {
         .expect_err("存在しないディレクトリを許容してはならない");
         let msg = format!("{err}");
         assert!(
-            msg.contains("duckdb-output-dir"),
-            "エラーメッセージに duckdb-output-dir が含まれていない: {msg}"
+            msg.contains("parquet-output-dir"),
+            "エラーメッセージに parquet-output-dir が含まれていない: {msg}"
         );
     }
 
     #[test]
-    fn duckdb_no_output_skips_directory_validation() {
-        // --no-duckdb-output 指定時はディレクトリ存在検証をスキップする
+    fn parquet_no_output_skips_directory_validation() {
+        // --no-parquet-output 指定時はディレクトリ存在検証をスキップする
         let dir = tempfile::TempDir::new()
             .expect("一時ディレクトリの作成に失敗")
             .keep();
         let missing = dir.join("does-not-exist");
         let missing_str = missing.to_string_lossy().to_string();
-        // 存在しないディレクトリ + --no-duckdb-output はエラーにならない
+        // 存在しないディレクトリ + --no-parquet-output はエラーにならない
         let (common, _instances) = parse_args_from_argv(
             "zakuro",
-            common_duckdb_argv(&missing_str, "", true),
+            common_parquet_argv(&missing_str, "", true),
             Vec::new(),
             vec![minimal_sora_argv()],
             Vec::new(),
         )
-        .expect("--no-duckdb-output 時はディレクトリ検証をスキップするべき");
+        .expect("--no-parquet-output 時はディレクトリ検証をスキップするべき");
         assert!(
-            common.no_duckdb_output,
-            "no_duckdb_output が true になるべき"
+            common.no_parquet_output,
+            "no_parquet_output が true になるべき"
         );
     }
 
     #[test]
-    fn is_common_key_includes_duckdb_keys() {
-        // is_common_key に DuckDB 系 3 キーが含まれている
-        assert!(is_common_key("duckdb-output-dir"));
-        assert!(is_common_key("duckdb-interval"));
-        assert!(is_common_key("no-duckdb-output"));
+    fn is_common_key_includes_parquet_keys() {
+        // is_common_key に Parquet 系 3 キーが含まれている
+        assert!(is_common_key("parquet-output-dir"));
+        assert!(is_common_key("parquet-interval"));
+        assert!(is_common_key("no-parquet-output"));
     }
 
     #[test]
-    fn is_flag_includes_no_duckdb_output() {
-        // is_flag に --no-duckdb-output が含まれている
-        assert!(is_flag("no-duckdb-output"));
+    fn is_flag_includes_no_parquet_output() {
+        // is_flag に --no-parquet-output が含まれている
+        assert!(is_flag("no-parquet-output"));
     }
 
     #[test]
@@ -2797,16 +2797,16 @@ mod tests {
     }
 
     #[test]
-    fn split_cli_argv_routes_duckdb_keys_to_common() {
-        // --duckdb-output-dir (値付き) と --no-duckdb-output (フラグ) が common 側に振り分けられる
+    fn split_cli_argv_routes_parquet_keys_to_common() {
+        // --parquet-output-dir (値付き) と --no-parquet-output (フラグ) が common 側に振り分けられる
         let dir = tempfile::TempDir::new()
             .expect("一時ディレクトリの作成に失敗")
             .keep();
         let dir_str = dir.to_string_lossy().to_string();
         let cli: Vec<String> = vec![
-            "--duckdb-output-dir".into(),
+            "--parquet-output-dir".into(),
             dir_str.clone(),
-            "--no-duckdb-output".into(),
+            "--no-parquet-output".into(),
             "--vcs".into(),
             "5".into(),
         ];
@@ -2814,12 +2814,12 @@ mod tests {
         assert!(
             common
                 .windows(2)
-                .any(|w| w[0] == "--duckdb-output-dir" && w[1] == dir_str),
-            "common 側に --duckdb-output-dir が振り分けられていない"
+                .any(|w| w[0] == "--parquet-output-dir" && w[1] == dir_str),
+            "common 側に --parquet-output-dir が振り分けられていない"
         );
         assert!(
-            common.iter().any(|s| s == "--no-duckdb-output"),
-            "common 側に --no-duckdb-output が振り分けられていない"
+            common.iter().any(|s| s == "--no-parquet-output"),
+            "common 側に --no-parquet-output が振り分けられていない"
         );
         assert!(
             instance.windows(2).any(|w| w[0] == "--vcs" && w[1] == "5"),
@@ -2828,8 +2828,8 @@ mod tests {
     }
 
     #[test]
-    fn dedupe_argv_last_wins_duckdb_output_dir() {
-        // --duckdb-output-dir が複数登場した場合は後勝ち
+    fn dedupe_argv_last_wins_parquet_output_dir() {
+        // --parquet-output-dir が複数登場した場合は後勝ち
         let dir1 = tempfile::TempDir::new()
             .expect("一時ディレクトリの作成に失敗")
             .keep();
@@ -2839,16 +2839,16 @@ mod tests {
         let dir1_str = dir1.to_string_lossy().to_string();
         let dir2_str = dir2.to_string_lossy().to_string();
         let argv: Vec<String> = vec![
-            "--duckdb-output-dir".into(),
+            "--parquet-output-dir".into(),
             dir1_str.clone(),
-            "--duckdb-output-dir".into(),
+            "--parquet-output-dir".into(),
             dir2_str.clone(),
         ];
         let deduped = dedupe_argv_last_wins(argv);
         // 後勝ちで dir2 だけ残る
         let dirs: Vec<&String> = deduped
             .windows(2)
-            .filter(|w| w[0] == "--duckdb-output-dir")
+            .filter(|w| w[0] == "--parquet-output-dir")
             .map(|w| &w[1])
             .collect();
         assert_eq!(dirs.len(), 1, "重複除去後に 1 件だけ残るべき");

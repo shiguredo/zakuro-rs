@@ -88,16 +88,8 @@ jobs:
           NAME="zakuro-${VERSION}-${PLATFORM}-${ARCH}"
           mkdir -p "dist/${NAME}"
           cp target/release/zakuro "dist/${NAME}/"
-          # MOQ 版は別バイナリ (libwebrtc も DuckDB も使わない) で、同じアーカイブに含める
+          # MOQ 版は別バイナリ (libwebrtc も使わない) で、同じアーカイブに含める
           cp target/release/zakuro-moq "dist/${NAME}/"
-          # DuckDB の共有ライブラリは実行ファイルと同じディレクトリへ同梱する
-          # (build.rs が埋め込む @executable_path / $ORIGIN で解決される)
-          LIBDUCKDB=$(find target \( -name 'libduckdb.dylib' -o -name 'libduckdb.so' \) -print -quit)
-          if [ -z "$LIBDUCKDB" ]; then
-            echo "libduckdb not found" >&2
-            exit 1
-          fi
-          cp "$LIBDUCKDB" "dist/${NAME}/"
           cp LICENSE THIRD_PARTY_LICENSES.md "dist/${NAME}/"
           tar -C dist -czf "${NAME}.tar.gz" "${NAME}"
           if command -v sha256sum >/dev/null 2>&1; then

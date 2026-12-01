@@ -231,11 +231,11 @@ POST /rpc          → JSON-RPC 2.0
 | nojson | 0.3 | JSON / JSONC パース |
 | noargs | 0.4 | CLI 引数パース |
 | aws-lc-rs | 1.18 | 暗号ライブラリ (乱数生成) |
-| jiff | 0.2 | UTC タイムスタンプ整形 (DuckDB ファイル名生成用) |
+| jiff | 1.0 | UTC タイムスタンプ整形 (Parquet ストアのセッション名生成用) |
 | tokio | 1.53 | 非同期ランタイム |
 | tokio-stream | 0.1 | Stream ラッパー (ReceiverStream, IntervalStream) |
 | tokio-util | 0.7 | CancellationToken, DelayQueue |
-| duckdb | 1.10505 | DuckDB バインディング (統計記録に利用) |
+| ake | 2026.1.0-canary.1 | 追記専用ストレージエンジン (統計を Parquet ファイルとして出力) |
 
 ### コア機能
 
@@ -306,7 +306,7 @@ POST /rpc          → JSON-RPC 2.0
 - [x] ヘルスチェック (`GET /.ok`)
 - [x] JSON-RPC 2.0 (`POST /rpc`)
 - [x] GetVersion メソッド
-- [ ] Query メソッド (DuckDB へのクエリー実行)
+- [ ] Query メソッド (Parquet ストアへのクエリー実行)
 - [ ] UI リバースプロキシ (`--ui` / `--ui-remote-url`)
 
 ### シナリオ
@@ -326,10 +326,10 @@ POST /rpc          → JSON-RPC 2.0
 - [x] 設定ファイル検証サブコマンド (`zakuro lint`。検証のみで `--fix` は無し・今後も予定しない)
 - [x] 設定ファイル整形サブコマンド (`zakuro fmt` / `zakuro fmt --check`)
 - [x] NopVideoDecoder (受信映像廃棄)
-- [x] DuckDB ファイルへの統計情報出力 (`--duckdb-output-dir` / `--duckdb-interval` / `--no-duckdb-output`)
+- [x] Parquet ストア (ake) への統計情報出力 (`--parquet-output-dir` / `--parquet-interval` / `--no-parquet-output`)
 - [x] ログレベル制御 (`--log-level`)
 - [ ] 埋め込みリソース (フォント)
-- [ ] connection ID ファイル出力 (`--output-file-connection-id`, DuckDB で代替可能)
+- [ ] connection ID ファイル出力 (`--output-file-connection-id`, Parquet ストアで代替可能)
 
 ### sora-rust-sdk / webrtc-rs 側の制約により未実装の機能
 
@@ -358,7 +358,7 @@ POST /rpc          → JSON-RPC 2.0
 | 暗号 / 乱数 | OpenSSL / std | aws-lc-rs |
 | シグナル処理 | SIGINT/SIGTERM | tokio::signal (Ctrl+C) |
 | 統計通知 | コールバック | mpsc + watch チャネル |
-| 統計永続化 | connection ID ファイル (`--output-file-connection-id`) | DuckDB (`--duckdb-output-dir` 等) |
+| 統計永続化 | connection ID ファイル (`--output-file-connection-id`) | Parquet ストア (`--parquet-output-dir` 等) |
 | シャットダウン | io_context 停止 | CancellationToken |
 | インスタンス起動 | シングルプロセス・マルチスレッド (`std::thread`) で instance-hatch-rate を実装 | シングルプロセス内の tokio タスクで instance-hatch-rate を実装 (DelayQueue + JoinSet) |
 | 映像ファイル入力 | `--fake-video-capture` | `--input-y4m` |

@@ -18,12 +18,12 @@ use crate::connection_lifecycle::{
     ConnectionLifecycle, ConnectionOutcome, LifecycleEnd, OUTCOME_GRACE, OutcomeSettings,
 };
 use crate::data_channel::MessageChannel;
-use crate::duckdb_stats::{
-    CandidateIdentity, CodecIdentity, ConnectionIds, DuckDBClient, InsertConnectionLifecycleRow,
-    InsertConnectionRow, WriteCommand, parse_offer_ids, parse_rtc_stats,
-};
 use crate::ice_server::{IceAddressFamily, configure_ice_server_urls};
 use crate::media_observer::MediaObserver;
+use crate::parquet_stats::{
+    CandidateIdentity, CodecIdentity, ConnectionIds, InsertConnectionLifecycleRow,
+    InsertConnectionRow, ParquetClient, WriteCommand, parse_offer_ids, parse_rtc_stats,
+};
 use crate::scenario::{Scenario, ScenarioEnd, ScenarioPlayer};
 use zakuro_core::stats::StatsEvent;
 
@@ -58,10 +58,10 @@ pub(crate) struct VirtualClientConfig {
     pub(crate) client_cert: Option<String>,
     pub(crate) client_key: Option<String>,
     pub(crate) scenario: Option<Scenario>,
-    /// DuckDB 統計書き込みクライアント (disabled 時は noop)
-    pub(crate) duckdb_client: DuckDBClient,
-    /// DuckDB への統計書き込み間隔
-    pub(crate) duckdb_interval: Duration,
+    /// Parquet 統計書き込みクライアント (disabled 時は noop)
+    pub(crate) parquet_client: ParquetClient,
+    /// Parquet への統計書き込み間隔
+    pub(crate) parquet_interval: Duration,
 }
 
 enum DisconnectReason {
@@ -122,7 +122,7 @@ pub(crate) async fn run(
 
         let record_lifecycle = |end: LifecycleEnd| {
             let Some(result) = write_connection_lifecycle(
-                &config.duckdb_client,
+                &config.parquet_client,
                 &lifecycle,
                 &ids,
                 instance_id,
@@ -242,15 +242,15 @@ pub(crate) async fn run(
 
         // 統計サンプルの収集タスクの起動
         //
-        // メディアの送受信の観測は合否判定の材料になるため、DuckDB 出力の
+        // メディアの送受信の観測は合否判定の材料になるため、Parquet 出力の
         // 有無にかかわらず行う。書き込みだけを client の有効 / 無効で切り替える。
         if established {
-            let stats_client = config.duckdb_client.clone();
+            let stats_client = config.parquet_client.clone();
             let stats_ids = ids.clone();
             let stats_lifecycle = lifecycle.clone();
             let stats_handle = handle.clone();
             let stats_token = connection_token.child_token();
-            let interval = config.duckdb_interval;
+            let interval = config.parquet_interval;
             let channel_id = config.channel_id.clone();
             tokio::task::spawn_local(async move {
                 run_stats_collection(
@@ -299,7 +299,7 @@ pub(crate) async fn run(
                     _ = handle.disconnect() => {}
                     _ = &mut run_future => {}
                 }
-                // DataChannel messaging / DuckDB stats 収集タスクを止める
+                // DataChannel messaging / Parquet stats 収集タスクを止める
                 connection_token.cancel();
                 record_lifecycle(LifecycleEnd::Shutdown);
                 break;
@@ -447,8 +447,8 @@ async fn duration_timer(duration: Option<f64>) {
 
 /// 統計サンプルの収集ループ
 ///
-/// `--duckdb-interval` 秒ごとに `handle.get_stats()` を呼び、戻り JSON から
-/// メディアの送受信を観測してライフサイクルへ反映する。DuckDB 出力が有効な場合は
+/// `--parquet-interval` 秒ごとに `handle.get_stats()` を呼び、戻り JSON から
+/// メディアの送受信を観測してライフサイクルへ反映する。Parquet 出力が有効な場合は
 /// 同じサンプルを 1 tick ぶんの統計サンプルとして writer へ渡す。
 /// codec は接続ごとに最初の 1 回だけ制御チャネルへ送る。
 /// connection_id 確定前の初回 tick はスキップし、確定後にログを出す。
@@ -457,7 +457,7 @@ async fn run_stats_collection(
     instance_id: u32,
     vc_id: u32,
     channel_id: String,
-    client: DuckDBClient,
+    client: ParquetClient,
     ids: Arc<std::sync::Mutex<Option<ConnectionIds>>>,
     lifecycle: Arc<std::sync::Mutex<ConnectionLifecycle>>,
     handle: sora_sdk::SoraConnectionHandle,
@@ -487,7 +487,7 @@ async fn run_stats_collection(
                 let Some(connection_ids) = ({
                     let Ok(guard) = ids.lock() else {
                         rtc_log_warning!(
-                            "[i{}/vc-{}][duckdb] connection_ids mutex poisoned in stats_collection",
+                            "[i{}/vc-{}][parquet] connection_ids mutex poisoned in stats_collection",
                             instance_id,
                             vc_id,
                         );
@@ -500,7 +500,7 @@ async fn run_stats_collection(
                 };
                 if skipped_iters > 0 {
                     rtc_log_info!(
-                        "[i{}/vc-{}][duckdb] connection identifiers confirmed after {} skipped iterations",
+                        "[i{}/vc-{}][parquet] connection identifiers confirmed after {} skipped iterations",
                         instance_id,
                         vc_id,
                         skipped_iters,
@@ -511,7 +511,7 @@ async fn run_stats_collection(
                     Ok(s) => s,
                     Err(e) => {
                         rtc_log_warning!(
-                            "[i{}/vc-{}][duckdb] get_stats failed: {}",
+                            "[i{}/vc-{}][parquet] get_stats failed: {}",
                             instance_id,
                             vc_id,
                             e,
@@ -528,7 +528,7 @@ async fn run_stats_collection(
                     let gap = collected_at.saturating_duration_since(prev);
                     if gap > interval.saturating_mul(2) {
                         rtc_log_warning!(
-                            "[i{}/vc-{}][duckdb] stats collection gap: {:.2}s interval={:.2}s",
+                            "[i{}/vc-{}][parquet] stats collection gap: {:.2}s interval={:.2}s",
                             instance_id,
                             vc_id,
                             gap.as_secs_f64(),
@@ -537,11 +537,11 @@ async fn run_stats_collection(
                     }
                 }
                 last_collected = Some(collected_at);
-                // メディアの観測は DuckDB 出力の有無にかかわらず行う (合否判定の材料)
+                // メディアの観測は Parquet 出力の有無にかかわらず行う (合否判定の材料)
                 match lifecycle.lock() {
                     Ok(mut lifecycle) => observer.observe(&mut lifecycle, &stats_text, now),
                     Err(_) => rtc_log_warning!(
-                        "[i{}/vc-{}][duckdb] connection lifecycle mutex poisoned in stats_collection",
+                        "[i{}/vc-{}][parquet] connection lifecycle mutex poisoned in stats_collection",
                         instance_id,
                         vc_id,
                     ),
@@ -594,7 +594,7 @@ async fn run_stats_collection(
 
 /// 仮想クライアント用の接続イベントハンドラ。
 ///
-/// offer 受信時に connection_id / session_id を抽出し DuckDB へ記録する。
+/// offer 受信時に connection_id / session_id を抽出し Parquet ストアへ記録する。
 /// (on_notify の connection.created は同一チャネル内の他 client 接続でも届きうるため不採用)
 /// あわせて、WebRTC の接続状態の変化を接続ライフサイクルへ記録する。
 struct VirtualClientEventHandler {
@@ -602,7 +602,7 @@ struct VirtualClientEventHandler {
     lifecycle: Arc<std::sync::Mutex<ConnectionLifecycle>>,
     /// WebRTC の確立 (PeerConnection が Connected) を 1 度だけ通知する
     connected_tx: Option<tokio::sync::oneshot::Sender<()>>,
-    duckdb_client: DuckDBClient,
+    parquet_client: ParquetClient,
     channel_id: String,
     role: String,
     audio: bool,
@@ -633,7 +633,7 @@ impl SoraConnectionEventHandler for VirtualClientEventHandler {
             );
             return;
         };
-        self.duckdb_client
+        self.parquet_client
             .send_control(WriteCommand::InsertConnection(Box::new(
                 InsertConnectionRow {
                     instance_id: self.instance_id,
@@ -704,7 +704,7 @@ struct ConnectionResult {
     connect_duration: Option<Duration>,
 }
 
-/// 接続 1 本のライフサイクルを DuckDB へ記録し、判定結果を返す
+/// 接続 1 本のライフサイクルを Parquet ストアへ記録し、判定結果を返す
 ///
 /// 接続を終えるすべての経路から呼び、1 接続につき 1 行を残す。構築に失敗した接続は
 /// connection_id / session_id が無いまま 1 行を書く (試行そのものを記録に残す)。
@@ -712,7 +712,7 @@ struct ConnectionResult {
 /// ライフサイクルのロックが poison されている場合は記録せず None を返す。
 #[expect(clippy::too_many_arguments)]
 fn write_connection_lifecycle(
-    client: &DuckDBClient,
+    client: &ParquetClient,
     lifecycle: &Arc<std::sync::Mutex<ConnectionLifecycle>>,
     ids: &Arc<std::sync::Mutex<Option<ConnectionIds>>>,
     instance_id: u32,
@@ -845,7 +845,7 @@ fn build_client(
         ids: ids.clone(),
         lifecycle: lifecycle.clone(),
         connected_tx: Some(connected_tx),
-        duckdb_client: config.duckdb_client.clone(),
+        parquet_client: config.parquet_client.clone(),
         channel_id: config.channel_id.clone(),
         role: config.role.as_sora_role().to_string(),
         audio: audio_value,
@@ -943,7 +943,7 @@ fn build_client(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::duckdb_stats::WriteCommand;
+    use crate::parquet_stats::WriteCommand;
 
     /// on_signaling_message の try_send 順序変更後の動作を検証する:
     /// poison 時に try_send が呼ばれず、パニックも発生しないこと
@@ -984,7 +984,7 @@ mod tests {
             let Ok(mut guard) = ids.lock() else {
                 panic!("正常系では lock が成功すること");
             };
-            let _ = tx.send(WriteCommand::UpdateZakuroStop {
+            let _ = tx.send(WriteCommand::InsertZakuroStop {
                 stop_timestamp: SystemTime::now(),
             });
             *guard = Some(ConnectionIds {
@@ -1025,7 +1025,7 @@ mod tests {
             ids,
             lifecycle,
             connected_tx: None,
-            duckdb_client: DuckDBClient::noop(),
+            parquet_client: ParquetClient::noop(),
             channel_id: "ch".to_string(),
             role: "sendonly".to_string(),
             audio: true,
@@ -1045,7 +1045,7 @@ mod tests {
             ids: Arc::clone(&ids),
             lifecycle: Arc::clone(&lifecycle),
             connected_tx: Some(tx),
-            duckdb_client: DuckDBClient::noop(),
+            parquet_client: ParquetClient::noop(),
             channel_id: "ch".to_string(),
             role: "sendonly".to_string(),
             audio: true,
@@ -1141,7 +1141,7 @@ mod tests {
     #[test]
     fn test_write_connection_lifecycle_sends_one_row() {
         let (tx, mut rx) = mpsc::unbounded_channel::<WriteCommand>();
-        let client = DuckDBClient {
+        let client = ParquetClient {
             control: Some(tx),
             stats: None,
             dropped_count: Arc::new(std::sync::atomic::AtomicU64::new(0)),

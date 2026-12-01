@@ -31,7 +31,7 @@ pub(crate) enum LifecycleEnd {
 }
 
 impl LifecycleEnd {
-    /// DuckDB へ記録する文字列を返す
+    /// 統計へ記録する文字列を返す
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::BuildFailed => "build-failed",
@@ -58,7 +58,7 @@ pub(crate) enum ConnectionOutcome {
 }
 
 impl ConnectionOutcome {
-    /// DuckDB へ記録する文字列を返す
+    /// 統計へ記録する文字列を返す
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Success => "success",
@@ -96,7 +96,7 @@ pub(crate) enum ConnectionFailure {
 }
 
 impl ConnectionFailure {
-    /// DuckDB へ記録する文字列を返す
+    /// 統計へ記録する文字列を返す
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::BuildFailed => "build-failed",
@@ -420,7 +420,7 @@ impl ConnectionLifecycle {
     }
 }
 
-/// PeerConnection の状態を DuckDB に記録する文字列へ変換する
+/// PeerConnection の状態を統計へ記録する文字列へ変換する
 fn peer_connection_state_name(state: PeerConnectionState) -> &'static str {
     match state {
         PeerConnectionState::New => "new",
@@ -433,7 +433,7 @@ fn peer_connection_state_name(state: PeerConnectionState) -> &'static str {
     }
 }
 
-/// ICE 接続の状態を DuckDB に記録する文字列へ変換する
+/// ICE 接続の状態を統計へ記録する文字列へ変換する
 fn ice_connection_state_name(state: IceConnectionState) -> &'static str {
     match state {
         IceConnectionState::New => "new",
@@ -449,7 +449,7 @@ fn ice_connection_state_name(state: IceConnectionState) -> &'static str {
     }
 }
 
-/// ICE 候補収集の状態を DuckDB に記録する文字列へ変換する
+/// ICE 候補収集の状態を統計へ記録する文字列へ変換する
 fn ice_gathering_state_name(state: IceGatheringState) -> &'static str {
     match state {
         IceGatheringState::New => "new",
@@ -459,7 +459,7 @@ fn ice_gathering_state_name(state: IceGatheringState) -> &'static str {
     }
 }
 
-/// シグナリングの状態を DuckDB に記録する文字列へ変換する
+/// シグナリングの状態を統計へ記録する文字列へ変換する
 fn signaling_state_name(state: SignalingState) -> &'static str {
     match state {
         SignalingState::Stable => "stable",
@@ -601,7 +601,7 @@ mod tests {
         );
     }
 
-    /// 終了理由が DuckDB 用の文字列へ変換されること
+    /// 終了理由が統計用の文字列へ変換されること
     #[test]
     fn lifecycle_end_strings_are_stable() {
         let cases = [

@@ -4,7 +4,6 @@ mod cmd_lint;
 mod connection_lifecycle;
 mod data_channel;
 mod diagnostic;
-mod duckdb_stats;
 mod error;
 mod fake_audio_capturer;
 mod fake_video_capturer;
@@ -16,6 +15,7 @@ mod media_observer;
 mod mp4_audio;
 mod nop_video_decoder;
 mod openh264_video_codec;
+mod parquet_stats;
 mod scenario;
 mod summary;
 mod threshold;
@@ -42,9 +42,9 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::time::DelayQueue;
 
 use crate::args::{CommonArgs, InstanceArgs};
-use crate::duckdb_stats::WriteCommand;
 use crate::error::{ErrorMessage, Result};
 use crate::fake_video_capturer::{FakeVideoCapturer, FakeVideoCapturerConfig};
+use crate::parquet_stats::WriteCommand;
 use crate::video_device_capturer::{VideoDeviceCapturer, VideoDeviceCapturerConfig};
 use crate::virtual_client::VirtualClientConfig;
 use zakuro_core::stats::{StatsCollector, StatsEvent, StatsSummary};
@@ -461,61 +461,71 @@ async fn async_main() -> Result<()> {
         None
     };
 
-    // DuckDB ファイルパスの生成 (UTC タイムスタンプ付き、1 プロセス 1 ファイル)
-    // --no-duckdb-output 指定時はファイルを生成せず noop クライアントになる
-    let duckdb_enabled = !common.no_duckdb_output;
-    let duckdb_db_path = if duckdb_enabled {
-        let dir = std::path::Path::new(&common.duckdb_output_dir);
-        let filename = duckdb_stats::generate_filename();
-        let path = dir.join(&filename);
-        // 同名ファイル存在は起動エラー (ミリ秒単位で衝突することは通常無いが念のため)
-        if path.exists() {
-            return Err(ErrorMessage::new(format!(
-                "DuckDB file already exists: {}",
-                path.display()
-            ))
-            .into());
+    // Parquet ストアのセッション名を生成する (UTC タイムスタンプ付き、1 プロセス 1 セッション)
+    // --no-parquet-output 指定時は書き込みを行わず noop クライアントになる
+    let parquet_enabled = !common.no_parquet_output;
+    let parquet_session_name = if parquet_enabled {
+        let session_name = parquet_stats::generate_session_name();
+        // 同じセッション名のセグメントが既にある場合は、試験の結果が混ざるため起動を拒否する
+        // (ミリ秒単位で衝突することは通常無いが念のため)
+        let root = std::path::Path::new(&common.parquet_output_dir);
+        for name in parquet_stats::schema::table_names() {
+            let dir = root.join("tables").join(name).join(&session_name);
+            if dir.exists() {
+                return Err(ErrorMessage::new(format!(
+                    "Parquet session directory already exists: {}",
+                    dir.display()
+                ))
+                .into());
+            }
         }
-        Some(path)
+        Some(session_name)
     } else {
         None
     };
 
-    // DuckDB writer の起動 (init readiness ハンドシェイクでスキーマ投入完了を待つ)
-    let duckdb_config = duckdb_stats::DuckDBWriterConfig {
-        db_path: duckdb_db_path.unwrap_or_default(),
-        interval: Duration::from_secs_f64(common.duckdb_interval),
-        enabled: duckdb_enabled,
+    // Parquet writer の起動 (init readiness ハンドシェイクでエンジンの初期化完了を待つ)
+    let parquet_config = parquet_stats::ParquetWriterConfig {
+        store_root: parquet_session_name
+            .as_ref()
+            .map(|_| std::path::PathBuf::from(&common.parquet_output_dir))
+            .unwrap_or_default(),
+        session_name: parquet_session_name.unwrap_or_default(),
+        interval: Duration::from_secs_f64(common.parquet_interval),
+        enabled: parquet_enabled,
     };
-    let (duckdb_writer, duckdb_version) =
-        duckdb_stats::DuckDBStatsWriter::start(duckdb_config).await?;
-    let duckdb_client = duckdb_writer.client();
+    let parquet_writer = parquet_stats::ParquetStatsWriter::start(parquet_config).await?;
+    let parquet_client = parquet_writer.client();
 
-    // zakuro テーブルへの起動情報 INSERT
-    if duckdb_client.is_enabled() {
+    // zakuro テーブルへの起動情報 INSERT (start 行)
+    if parquet_client.is_enabled() {
         let config_mode = if config_path.is_some() {
             "JSONC"
         } else {
             "ARGS"
         };
-        let config_json = duckdb_stats::build_config_json(&common, &instance_args_vec);
-        duckdb_client.send_control(WriteCommand::InsertZakuro(Box::new(
-            duckdb_stats::InsertZakuroRow {
-                version: env!("CARGO_PKG_VERSION").to_string(),
+        let config_json = parquet_stats::build_config_json(&common, &instance_args_vec);
+        parquet_client.send_control(WriteCommand::InsertZakuro(Box::new(
+            parquet_stats::InsertZakuroRow {
+                kind: "start",
+                version: Some(env!("CARGO_PKG_VERSION").to_string()),
                 sora_sdk_version: None, // sora_sdk に公開 version() 関数が無いため NULL
                 webrtc_version: Some(shiguredo_webrtc::version().to_string()),
                 openh264_version: openh264_runtime_version,
-                duckdb_version: Some(duckdb_version),
-                environment: format!("{}/{}", std::env::consts::OS, std::env::consts::ARCH),
-                config_mode: config_mode.to_string(),
-                config_json,
-                start_timestamp: std::time::SystemTime::now(),
+                environment: Some(format!(
+                    "{}/{}",
+                    std::env::consts::OS,
+                    std::env::consts::ARCH
+                )),
+                config_mode: Some(config_mode.to_string()),
+                config_json: Some(config_json),
+                timestamp: std::time::SystemTime::now(),
             },
         )));
         // 各 InstanceArgs ごとに zakuro_scenario へ 1 行 INSERT
         for (i, inst) in instance_args_vec.iter().enumerate() {
-            duckdb_client.send_control(WriteCommand::InsertZakuroScenario(Box::new(
-                duckdb_stats::InsertZakuroScenarioRow {
+            parquet_client.send_control(WriteCommand::InsertZakuroScenario(Box::new(
+                parquet_stats::InsertZakuroScenarioRow {
                     instance_id: i as u32,
                     vcs: inst.vcs,
                     duration: inst.duration,
@@ -597,8 +607,8 @@ async fn async_main() -> Result<()> {
         client_key_pem: client_key_pem.clone(),
         token: token.clone(),
         stats_tx: stats_tx.clone(),
-        duckdb_client: duckdb_client.clone(),
-        duckdb_interval: Duration::from_secs_f64(common.duckdb_interval),
+        parquet_client: parquet_client.clone(),
+        parquet_interval: Duration::from_secs_f64(common.parquet_interval),
     };
     let (instance_result_tx, mut instance_result_rx) =
         mpsc::unbounded_channel::<(u32, Result<()>)>();
@@ -669,13 +679,13 @@ async fn async_main() -> Result<()> {
     }
 
     // ワーカーを畳む (チャネルを閉じてスレッドの終了を待つ)。
-    // ワーカー側の stats / DuckDB sender はこの join が返った時点で drop 済み。
+    // ワーカー側の stats / Parquet sender はこの join が返った時点で drop 済み。
     for worker in workers {
         worker.shutdown();
     }
 
     let summary =
-        shutdown_after_workers(worker_config, stats, token, duckdb_client, duckdb_writer).await?;
+        shutdown_after_workers(worker_config, stats, token, parquet_client, parquet_writer).await?;
 
     // 試験全体の集計結果を出し、指定があれば JSON ファイルへ書く
     summary::log_summary(&summary);
@@ -721,21 +731,21 @@ struct InstanceJob {
     instance: InstanceArgs,
 }
 
-/// ワーカー終了後に集計を確定し、DuckDB writer を閉じる。
+/// ワーカー終了後に集計を確定し、Parquet writer を閉じる。
 ///
 /// 呼び出し側は先に `InstanceWorker::shutdown` を終えていること。ワーカー側の
 /// sender clone はその時点で drop 済みである。
 ///
-/// `worker_config` はワーカーへ配るテンプレートで、stats と DuckDB の sender を
+/// `worker_config` はワーカーへ配るテンプレートで、stats と Parquet の sender を
 /// 持っている。このテンプレートを残すと `StatsCollector::finalize` がチャネル close を
-/// 待ち続け、続けて `DuckDBStatsWriter::join` も全 sender の drop を待ち続ける。
+/// 待ち続け、続けて `ParquetStatsWriter::join` も全 sender の drop を待ち続ける。
 /// そのため最初にテンプレートを drop する。
 async fn shutdown_after_workers(
     worker_config: InstanceWorkerConfig,
     stats: StatsCollector,
     token: CancellationToken,
-    duckdb_client: crate::duckdb_stats::DuckDBClient,
-    duckdb_writer: crate::duckdb_stats::DuckDBStatsWriter,
+    parquet_client: crate::parquet_stats::ParquetClient,
+    parquet_writer: crate::parquet_stats::ParquetStatsWriter,
 ) -> Result<StatsSummary> {
     drop(worker_config);
 
@@ -747,19 +757,19 @@ async fn shutdown_after_workers(
     // token.cancel() は idempotent なため二度呼び出しても問題ない。
     token.cancel();
 
-    // DuckDB writer の shutdown ハンドシェイク
-    // 1. stop_timestamp UPDATE を制御チャネルへ送る (統計サンプルの満杯では落ちない)
+    // Parquet writer の shutdown ハンドシェイク
+    // 1. zakuro テーブルの stop 行を制御チャネルへ送る (統計サンプルの満杯では落ちない)
     // 2. main 側の client を drop する。worker_config の client は関数先頭で drop 済みなので、
     //    これで writer 以外の sender は閉じる。
-    // 3. writer task の完了を待つ (stop_timestamp UPDATE 完了を保証)。
+    // 3. writer task の完了を待つ (stop 行の追加と最後のコミットの完了を保証)。
     //    join 自身が writer の持つ sender を drop し、recv が None になる。
-    if duckdb_client.is_enabled() {
-        duckdb_client.send_control(WriteCommand::UpdateZakuroStop {
+    if parquet_client.is_enabled() {
+        parquet_client.send_control(WriteCommand::InsertZakuroStop {
             stop_timestamp: std::time::SystemTime::now(),
         });
     }
-    drop(duckdb_client);
-    duckdb_writer.join().await?;
+    drop(parquet_client);
+    parquet_writer.join().await?;
     Ok(summary)
 }
 
@@ -787,8 +797,8 @@ struct InstanceWorkerConfig {
     client_key_pem: Option<String>,
     token: CancellationToken,
     stats_tx: mpsc::Sender<StatsEvent>,
-    duckdb_client: crate::duckdb_stats::DuckDBClient,
-    duckdb_interval: Duration,
+    parquet_client: crate::parquet_stats::ParquetClient,
+    parquet_interval: Duration,
 }
 
 impl InstanceWorker {
@@ -831,8 +841,8 @@ impl InstanceWorker {
                                 let client_key_pem = config.client_key_pem.clone();
                                 let token = config.token.child_token();
                                 let stats_tx = config.stats_tx.clone();
-                                let duckdb_client = config.duckdb_client.clone();
-                                let duckdb_interval = config.duckdb_interval;
+                                let parquet_client = config.parquet_client.clone();
+                                let parquet_interval = config.parquet_interval;
                                 let result_tx = result_tx.clone();
                                 running.spawn_local(async move {
                                     // 1 インスタンスずつ JoinSet で受ける。インスタンスの
@@ -850,8 +860,8 @@ impl InstanceWorker {
                                             client_key_pem,
                                             token,
                                             stats_tx,
-                                            duckdb_client,
-                                            duckdb_interval,
+                                            parquet_client,
+                                            parquet_interval,
                                         )
                                         .await
                                     });
@@ -927,8 +937,8 @@ async fn run_zakuro_instance(
     client_key_pem: Option<String>,
     token: CancellationToken,
     stats_tx: mpsc::Sender<StatsEvent>,
-    duckdb_client: crate::duckdb_stats::DuckDBClient,
-    duckdb_interval: Duration,
+    parquet_client: crate::parquet_stats::ParquetClient,
+    parquet_interval: Duration,
 ) -> Result<()> {
     rtc_log_info!(
         "Zakuro instance {}: vcs={} vcs-hatch-rate={} duration={:?} repeat_interval={:?}",
@@ -1195,8 +1205,8 @@ async fn run_zakuro_instance(
         client_cert: client_cert_pem,
         client_key: client_key_pem,
         scenario: instance.scenario.map(scenario::build_scenario),
-        duckdb_client,
-        duckdb_interval,
+        parquet_client,
+        parquet_interval,
     };
 
     // vcs-hatch-rate 制御の DelayQueue を構築
@@ -1340,9 +1350,9 @@ mod tests {
             insecure: false,
             client_cert: None,
             client_key: None,
-            duckdb_output_dir: ".".into(),
-            duckdb_interval: 1.0,
-            no_duckdb_output: false,
+            parquet_output_dir: ".".into(),
+            parquet_interval: 1.0,
+            no_parquet_output: false,
             summary_json: None,
             threshold_success_rate: None,
             threshold_connect_time_p95_ms: None,
@@ -1354,23 +1364,22 @@ mod tests {
         }
     }
 
-    /// ワーカー終了後にテンプレートが stats / DuckDB の sender を持っていても終了処理が戻ること
+    /// ワーカー終了後にテンプレートが stats / Parquet の sender を持っていても終了処理が戻ること
     ///
     /// テンプレートを drop しないと finalize と join がチャネル close を待ち続け、
     /// このテストはタイムアウトする。
     #[tokio::test]
     async fn shutdown_after_workers_returns_while_template_holds_senders() {
         let dir = tempfile::TempDir::new().expect("一時ディレクトリの作成に失敗");
-        let db_path = dir.path().join("shutdown.db");
-        let (writer, _version) =
-            duckdb_stats::DuckDBStatsWriter::start(duckdb_stats::DuckDBWriterConfig {
-                db_path,
-                interval: Duration::from_secs(1),
-                enabled: true,
-            })
-            .await
-            .expect("DuckDBStatsWriter の起動に成功すること");
-        let duckdb_client = writer.client();
+        let writer = parquet_stats::ParquetStatsWriter::start(parquet_stats::ParquetWriterConfig {
+            store_root: dir.path().to_path_buf(),
+            session_name: "shutdown-test".to_string(),
+            interval: Duration::from_secs(1),
+            enabled: true,
+        })
+        .await
+        .expect("ParquetStatsWriter の起動に成功すること");
+        let parquet_client = writer.client();
         let token = CancellationToken::new();
         let stats = StatsCollector::new(0, 0, Duration::ZERO, token.clone());
         let stats_tx = stats.event_tx();
@@ -1383,14 +1392,14 @@ mod tests {
             client_key_pem: None,
             token: token.clone(),
             stats_tx: stats_tx.clone(),
-            duckdb_client: duckdb_client.clone(),
-            duckdb_interval: Duration::from_secs(1),
+            parquet_client: parquet_client.clone(),
+            parquet_interval: Duration::from_secs(1),
         };
         drop(stats_tx);
 
         let finished = tokio::time::timeout(
             Duration::from_secs(5),
-            shutdown_after_workers(worker_config, stats, token, duckdb_client, writer),
+            shutdown_after_workers(worker_config, stats, token, parquet_client, writer),
         )
         .await
         .expect("ワーカーテンプレートが sender を持っていても終了処理が戻ること");

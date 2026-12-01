@@ -8,7 +8,7 @@ use tokio_util::sync::CancellationToken;
 use crate::data_channel::{
     MESSAGE_SIZE_MAX, MESSAGE_SIZE_MIN, build_message, compute_seed, payload_size_from, xorshift32,
 };
-use crate::duckdb_stats::ConnectionIds;
+use crate::parquet_stats::ConnectionIds;
 
 /// シナリオ操作
 ///

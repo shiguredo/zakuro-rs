@@ -214,7 +214,7 @@ QMux 経路では UDP ソケットを共有せず、仮想クライアントご�
 - CLI: `--reconnect-on-goaway <true|false>` (既定 `true`)。
   - `--sora-audio` と同じ「既定有効の bool を値付き opt で受ける」流儀
     (`zakuro/src/args.rs:1458-1466`)。help に `(true/false, default: true)` を明記する。
-  - 代替案は `--no-goaway-reconnect` (値なしフラグ、既定有効)。`--no-duckdb-output`
+  - 代替案は `--no-goaway-reconnect` (値なしフラグ、既定有効)。`--no-parquet-output`
     (`zakuro/src/args.rs:1013-1017`) と同じ流儀だが、JSONC が `"no-goaway-reconnect": true`
     になり二重否定で読みにくい。
 - JSONC: `"reconnect-on-goaway": false` と書けること。値付き opt なので `is_flag()` には

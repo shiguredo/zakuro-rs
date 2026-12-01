@@ -10,8 +10,8 @@
 
 | ツール | 対象システム | 実装 | 主な依存 |
 | --- | --- | --- | --- |
-| `zakuro` (`zakuro/`) | Sora WebRTC SFU | libwebrtc + Sora Rust SDK | DuckDB、Raden、OpenH264 |
-| `zakuro-moq` (`zakuro-moq/`) | Sora MoQ (Media over QUIC 実装) のリレー | tobi-quic + moqt-rs | なし (libwebrtc / DuckDB を使わない) |
+| `zakuro` (`zakuro/`) | Sora WebRTC SFU | libwebrtc + Sora Rust SDK | ake (Parquet 出力)、Raden、OpenH264 |
+| `zakuro-moq` (`zakuro-moq/`) | Sora MoQ (Media over QUIC 実装) のリレー | tobi-quic + moqt-rs | なし (libwebrtc / Parquet 出力を使わない) |
 
 両者が共有する基盤 (統計集約・HTTP サーバー・JSON-RPC) は `zakuro-core/` にある。
 
@@ -137,10 +137,10 @@
 
 | 項目 | 現状 |
 | --- | --- |
-| 収集対象 | Sora SDK の `get_stats()` が返す RTCStats 一式を DuckDB へ記録 |
+| 収集対象 | Sora SDK の `get_stats()` が返す RTCStats 一式を Parquet ストアへ記録 |
 | テーブル | RTCStats 由来の 7 テーブル (codec / inbound-rtp / outbound-rtp / media-source / remote-inbound-rtp / remote-outbound-rtp / data-channel) と `connection` / `zakuro` / `zakuro_scenario` |
-| 品質系フィールド | `jitter` / `packets_lost` / `nack_count` / `pli_count` / `fir_count` / `freeze_count` / `quality_limitation_*` / `round_trip_time` / 再送系 (zakuro/src/duckdb_schema.sql:101-296) |
-| サンプリング | `--duckdb-interval` (既定 1.0 秒) ごとに全 VC 分を書き込み |
+| 品質系フィールド | `jitter` / `packets_lost` / `nack_count` / `pli_count` / `fir_count` / `freeze_count` / `quality_limitation_*` / `round_trip_time` / 再送系 (zakuro/src/parquet_stats/schema.rs) |
+| サンプリング | `--parquet-interval` (既定 1.0 秒) ごとに全 VC 分を書き込み |
 | リアルタイム性 | 接続状態 (connected / retrying / stopped) を 5 秒ごとにログ出力 (zakuro-core/src/stats.rs:173-194)。メトリクスの外部公開 API は無い |
 | 集計 | 生サンプルの記録のみ。平均・パーセンタイル・最大などの集計は無い |
 
@@ -150,7 +150,7 @@
 | --- | --- |
 | しきい値判定 | 無し。しきい値・期待値検証・中断に相当する実装は存在しない (`rg -i "threshold" zakuro/src` がテストの `assert` 以外に一致しない) |
 | 終了コード | 0 = 正常終了、1 = 起動 / 設定エラー、130 = 2 回目 Ctrl+C。負荷試験の合否とは無関係 |
-| 構造化出力 | DuckDB ファイルのみ。JSON サマリ / CSV / Prometheus / OTLP / StatsD / InfluxDB は無い |
+| 構造化出力 | Parquet ストアのみ。JSON サマリ / CSV / Prometheus / OTLP / StatsD / InfluxDB は無い |
 | サマリ | ログのみ。試験全体のサマリレポートは無い |
 
 #### 制御 API
@@ -158,7 +158,7 @@
 | 項目 | 現状 |
 | --- | --- |
 | HTTP API | `--http-host` / `--http-port` 指定時に `GET /.ok` と `POST /rpc` (zakuro-core/src/http_server.rs:53-69) |
-| JSON-RPC | `GetVersion` のみ (zakuro-core/src/json_rpc.rs:70-77)。DuckDB への Query メソッドは open issue 0001 |
+| JSON-RPC | `GetVersion` のみ (zakuro-core/src/json_rpc.rs:70-77)。Parquet ストアへの Query メソッドは open issue 0001 |
 | 認証 | 無し (zakuro-core/src/http_server.rs:53-69) |
 | 実行中制御 | 無し。VC の追加・停止・レート変更・統計取得はできない |
 
@@ -168,7 +168,7 @@
 | --- | --- |
 | 設定ファイル | JSONC (`--config`)。`instances` 配列でインスタンスごとの設定が可能 |
 | 環境変数の展開 | 未対応。`${...}` を含む値を書くとエラーで起動を拒否する (zakuro/src/args.rs:489-494) |
-| 設定の記録 | 全設定を DuckDB の `zakuro.config_json` に保存する (docs/DUCKDB.md:96)。試験条件の再現に使える |
+| 設定の記録 | 全設定を Parquet ストアの `zakuro.config_json` に保存する (docs/PARQUET.md)。試験条件の再現に使える |
 | 検証 / 整形 | `zakuro lint` / `zakuro fmt` (`--check` あり) |
 | ログ制御 | `--log-level`、`--log-suppress` (部分一致で抑制) |
 | 拡張機構 | 無し。プラグインやスクリプトによるシナリオ / メトリクス拡張はできない |
@@ -226,7 +226,7 @@
 | --- | --- |
 | しきい値判定 | 無し。VC / インスタンスの失敗は warn ログを出して継続する (main.rs の async_main) |
 | 終了コード | 0 = 正常終了、1 = 起動 / 設定エラー、130 = 2 回目 Ctrl+C |
-| 構造化出力 | 無し。DuckDB / JSON / CSV / Prometheus / OTLP への出力は無い |
+| 構造化出力 | 無し。Parquet ストア / JSON / CSV / Prometheus / OTLP への出力は無い |
 | CI での判定 | `.github/workflows/e2e-test.yml` がログの最終行を grep して往復を確認する (しきい値判定ではない) |
 
 #### 制御 API と設定
@@ -280,7 +280,7 @@ WebRTC Statistics 仕様と既存ツールの実装、MoQ の項目は draft-iet
 | 音声の知覚品質 (MOS 相当) | 無し | 音声レベルと concealment 統計のみ |
 | DataChannel の送受信量 | 一部 | 送信は `rtc_stats_data_channel` に記録。受信処理と RTT 計測はしない |
 | プロセス / クライアント資源 (CPU / メモリ) | 無し | SFU 側の資源は Sora 側の統計と突き合わせる |
-| サンプル欠落の可視化 | あり | DuckDB の drop 件数を 5 秒ごとに warn 出力 |
+| サンプル欠落の可視化 | あり | Parquet ストアの drop 件数を 5 秒ごとに warn 出力 |
 
 ### MoQ (zakuro-moq)
 
@@ -313,10 +313,10 @@ WebRTC Statistics 仕様と既存ツールの実装、MoQ の項目は draft-iet
 | 計測値の種類 | 累積カウンタ / 現在値 / 率 / 分布 (パーセンタイル) | RTCStats の生値 (分布の集計なし) | 累積カウンタと区間レート |
 | プロトコル統計 | 対象プロトコルの統計 | RTP 統計一式 (最大 76 列) | object 数とバイト数のみ |
 | 集計 | 平均 / 標準偏差 / パーセンタイル / 最大 | 無し (生サンプルのみ) | 無し |
-| 結果の切り分け | 接続別 / トラック別 / シナリオ別に分ける | DuckDB の `instance_id` / `vc_id` / `connection_id` で切り分け可 | 無し (ログに instance / vc が出るのみ) |
+| 結果の切り分け | 接続別 / トラック別 / シナリオ別に分ける | Parquet ストアの `instance_id` / `vc_id` / `connection_id` で切り分け可 | 無し (ログに instance / vc が出るのみ) |
 | 合否判定 | 集約値への条件式と終了コード | 無し | 無し |
 | サマリ | 終了時の集約レポート | 無し | 無し |
-| 出力先 | ファイル / メトリクス基盤 / 標準出力 | DuckDB のみ | ログのみ |
+| 出力先 | ファイル / メトリクス基盤 / 標準出力 | Parquet ストアのみ | ログのみ |
 | リアルタイム可視化 | 実行中の進捗とメトリクスの観測 | 5 秒ごとのログ | 5 秒ごとのログ |
 | 実行中制御 | 状態取得 / 停止 / 負荷変更 | `GetVersion` のみ | `GetVersion` のみ |
 | 分散実行 | 複数プロセス / 複数マシンでの分担と集約 | 1 プロセス内の `instances` のみ | 同左 |
@@ -335,8 +335,8 @@ WebRTC 負荷試験として見たときに、zakuro に足りていないもの
 | 接続確立時間 | シグナリング成立と WebRTC 確立は `connection_lifecycle` に分かれて記録される。経路の RTT と可用帯域は `rtc_stats_candidate_pair`、選択中ペアは `rtc_stats_transport` に毎サンプル残る。フェーズごとの所要時間を 1 行にまとめたメトリクスは無い | pion/webrtc-bench のフェーズ分解 (signaling / SDP / ICE gathering / ICE connection / DTLS) |
 | 成功 / 失敗の集計 | `StatsCollector` は connected / retrying / stopped の現在値のみを持ち、失敗理由別の累計や接続成功率を出さない (zakuro-core/src/stats.rs:49-62) | srs-bench のパケット数しきい値と終了コード、webrtcperf のアラート出力 |
 | 接続チャーン耐性 | 到着率一定で接続と切断を繰り返すモデルが無い。`--repeat-interval` は全 VC が同じタイミングで動く | livekit-cli の `--num-per-second`、moxygen の `--subscriber_ramp` のような開いたモデル |
-| 時間軸での集計 | `--duckdb-interval` ごとの生サンプルはあるが、任意区間の p95 などを試験中に出す仕組みが無い | webrtcperf の集約表 (count / sum / mean / stddev / 5p / 95p / min / max) |
-| サンプリング欠落 | 統計サンプルのチャネル容量は 8192 tick で、超えた分は接続単位で捨てる。遅延中の同一接続は最新 tick だけを残す。欠落件数は `[duckdb] dropped stats samples` に出る。接続行、ライフサイクル、codec は欠落しない | 欠落件数を結果の指標として扱う (moq-bench は無効サンプルを失敗として扱う) |
+| 時間軸での集計 | `--parquet-interval` ごとの生サンプルはあるが、任意区間の p95 などを試験中に出す仕組みが無い | webrtcperf の集約表 (count / sum / mean / stddev / 5p / 95p / min / max) |
+| サンプリング欠落 | 統計サンプルのチャネル容量は 8192 tick で、超えた分は接続単位で捨てる。遅延中の同一接続は最新 tick だけを残す。欠落件数は `[parquet] dropped stats samples` に出る。接続行、ライフサイクル、codec は欠落しない | 欠落件数を結果の指標として扱う (moq-bench は無効サンプルを失敗として扱う) |
 
 ### メディア品質の評価
 
@@ -386,7 +386,7 @@ MoQ 負荷試験として見たときに、zakuro-moq に足りていないも�
 
 | 不足 | 内容 | 参考になる機能 |
 | --- | --- | --- |
-| 構造化出力 | DuckDB も JSON サマリも無く、5 秒ごとのログのみ | moq-bench の JSON Lines 出力 (`timestamp_ms` + 累積カウンタ)、pion/webrtc-bench の CSV |
+| 構造化出力 | Parquet ストア (zakuro-moq は出力を持たない) も JSON サマリも無く、5 秒ごとのログのみ | moq-bench の JSON Lines 出力 (`timestamp_ms` + 累積カウンタ)、pion/webrtc-bench の CSV |
 | リアルタイムメトリクス | Prometheus / OTLP で外部から観測できない | webrtcperf の Prometheus Pushgateway 送出 |
 | 合否判定 | `--verify-payload` の不一致数は出るが、しきい値判定と終了コードが無い。CI はログを grep している | webrtcperf の `--alert-rules`、moxygen 適合性試験の exit code |
 | 分散実行 | 1 プロセス内の `instances` のみ | webrtcperf の collector / worker |
@@ -443,7 +443,7 @@ MoQ の負荷生成は moq-bench と MoQPerfTestClient が既に存在し、grou
 | 優先度 | 項目 | 理由 |
 | --- | --- | --- |
 | 高 | 合否判定 (しきい値と終了コード) | CI で性能回帰を検出できないことが最大の制約。MoQ の E2E は既にログ grep で判定しており、置き換え先になる。webrtcperf の `--alert-rules` (集約値 + 評価期間 + JSON 出力) が設計の参考になる |
-| 高 | サマリ出力 (JSON) と集計 (avg / p95 / max) | DuckDB やログの後処理を毎回書かずに済む。しきい値判定の前提にもなる。moq-bench の JSON Lines 出力が粒度の参考になる |
+| 高 | サマリ出力 (JSON) と集計 (avg / p95 / max) | Parquet やログの後処理を毎回書かずに済む。しきい値判定の前提にもなる。moq-bench の JSON Lines 出力が粒度の参考になる |
 | 高 | MoQ の object 遅延と欠落の計測 | MoQ 負荷試験ツールとしての価値の中心。moq-bench が group 単位の欠落と片道遅延のパーセンタイルを実装済みで、設計をそのまま借りられる |
 | 中 | 開いたモデルとランプ | 接続チャーン耐性の試験に必要。既存の `DelayQueue` の延長で実装できる。moxygen の `--subscriber_ramp` が参考になる |
 | 中 | メトリクスのリアルタイム出力 (Prometheus / OTLP のいずれか) | 長時間試験の観測に必要。まずは HTTP のメトリクスエンドポイントでもよい。webrtcperf は Pushgateway を使う |
@@ -453,7 +453,7 @@ MoQ の負荷生成は moq-bench と MoQPerfTestClient が既に存在し、grou
 | 中 | WebRTC の接続確立時間と失敗理由の集計 | 接続成功率は SFU 評価の基本指標。pion/webrtc-bench のようにフェーズ別に記録すると切り分けやすい |
 | 中 | 負荷生成側の資源記録 (CPU / メモリ) | 負荷生成器自身が限界に達していないかを判断できない。livekit-cli と pion/webrtc-bench は CPU 使用率を併記している |
 | 低 | ネットワーク劣化注入 | 外部の tc / netem で代替できる。webrtcperf は tc + NetEm を内蔵している |
-| 低 | Sora 側統計との突き合わせ | `ListRtcStats` と DuckDB のサンプル数を比較すると、統計の欠落を検出できる |
+| 低 | Sora 側統計との突き合わせ | `ListRtcStats` と Parquet ストアのサンプル数を比較すると、統計の欠落を検出できる |
 | 低 | `zakuro-moq lint` / `fmt` | 保守性の向上。設定の誤りは起動時エラーで検出できる |
 | 低 | 実ブラウザ (Chromium) での品質計測 | webrtcperf の領域。zakuro の設計 (libwebrtc 直結) と方向性が異なる |
 
@@ -463,11 +463,11 @@ MoQ の負荷生成は moq-bench と MoQPerfTestClient が既に存在し、grou
 
 | 既存 issue | 関連する不足 |
 | --- | --- |
-| 0001 RPC に Query メソッドを追加する | メトリクスのリアルタイム参照 (DuckDB を RPC 経由で引く) |
+| 0001 RPC に Query メソッドを追加する | メトリクスのリアルタイム参照 (Parquet ストアを RPC 経由で引く) |
 | 0003 UI リバースプロキシ | 可視化 (ただし負荷試験のメトリクス表示ではない) |
 | 0004 解像度固定モード | 試験の再現性 |
 | 0005 degradation-preference | メディア品質の制御 |
-| 0009 connection ID ファイル出力 | 結果の出力 (DuckDB で代替済み) |
+| 0009 connection ID ファイル出力 | 結果の出力 (Parquet ストアで代替済み) |
 
 上記以外 (合否判定、サマリ出力、MoQ の遅延 / 欠落計測、開いたモデル、分散実行、
 実行中制御、リアルタイムメトリクス出力) は issue 化されていない。

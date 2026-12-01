@@ -4,7 +4,9 @@
 
 - [CHANGE] CLI 引数 `--fake-video-capture` を `--input-y4m` にリネームする
   - @voluntas
-- [ADD] DuckDB ファイルへの統計情報出力 (`--duckdb-output-dir` / `--duckdb-interval` / `--no-duckdb-output`) に対応する
+- [CHANGE] 統計情報の出力を DuckDB ファイルから ake を使った Parquet ストアへ変更する (CLI 引数を `--parquet-output-dir` / `--parquet-interval` / `--no-parquet-output` にリネーム。セグメントは `tables/<テーブル名>/<セッション名>/` の下に生成し、`pk` 列とシーケンス、インデックスを廃止する。`zakuro` テーブルは追記専用のため `kind` 列を持つ start / stop の 2 行で記録する)
+  - @voluntas
+- [ADD] Parquet ストア (ake) への統計情報出力 (`--parquet-output-dir` / `--parquet-interval` / `--no-parquet-output`) に対応する
   - @voluntas
 - [ADD] CLI 引数 `--input-wav` で WAV ファイル (PCM 16bit) を音声入力としてループ再生できるようにする
   - @voluntas
@@ -30,15 +32,15 @@
   - @voluntas
 - [ADD] サイマルキャスト / スポットライト / リトライロジック / Duration / repeat-interval に対応する
   - @voluntas
-- [ADD] DuckDB 統計書き込み層の整合性を改善する (連続エラー停止 / CancellationToken / send エラー検知 / PRIMARY KEY 制約 / インデックス / 型安全化)
+- [ADD] 統計書き込み層の整合性を改善する (連続エラー停止 / CancellationToken / send エラー検知 / 接続ごとのサンプルの畳み込み)
   - @voluntas
 - [ADD] 引数パースのバリデーションを改善する (空配列検出 / 次トークン検証 / 排他チェック / 環境変数置換エラー)
   - @voluntas
-- [ADD] DuckDB に peer-connection、media-playout、証明書 fingerprint、transport の暗号情報を追加する
+- [ADD] 統計に peer-connection、media-playout、証明書 fingerprint、transport の暗号情報を追加する
   - @voluntas
-- [ADD] DuckDB に transport と candidate-pair の時系列、ICE 候補の初回記録を追加する
+- [ADD] 統計に transport と candidate-pair の時系列、ICE 候補の初回記録を追加する
   - @voluntas
-- [FIX] DuckDB の統計がチャネル満杯で一部の接続に偏って欠けるのを、制御コマンドの分離と Appender によるバルク INSERT で残すようにする
+- [FIX] 統計がチャネル満杯で一部の接続に偏って欠けるのを、制御コマンドの分離とテーブルごとのバッチ追加で残すようにする
   - @voluntas
 - [FIX] `--input-y4m` で Y4M ファイルを指定しても映像が再生されないバグを修正する
   - @voluntas
@@ -51,11 +53,7 @@
 
 ### misc
 
-- [UPDATE] 依存クレートをアップデートする (duckdb 1.10505 / shiguredo_video_device 2026.2 / jiff / tokio / tokio-stream / tokio-util)
-  - @voluntas
-- [UPDATE] build.rs の他プロジェクト由来の死にコードを削除する
-  - @voluntas
-- [UPDATE] duckdb_stats.rs を責務単位でファイル分割する (mod/writer/schema/rows/stats_json)
+- [UPDATE] 依存クレートをアップデートする (ake 2026.1.0-canary.1 / shiguredo_video_device 2026.2 / jiff / tokio / tokio-stream / tokio-util)
   - @voluntas
 - [UPDATE] y4m_reader / wav_reader のエラーメッセージを日本語に統一する
   - @voluntas
