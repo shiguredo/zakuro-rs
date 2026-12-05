@@ -83,10 +83,17 @@ const PUBLISH_ACCEPT_TIMEOUT_MS: u64 = 10_000;
 /// subgroup stream への書き込みが連続で失敗したときに諦める回数
 const MAX_CONSECUTIVE_WRITE_FAILURES: u32 = 5;
 
-/// 遅れがこの object 数分を超えたら、追いつきではなく現在時刻から送信を再開する
+/// 通常のタイマージッタとして許容する遅れ
 ///
-/// 長時間 Forward State 0 だった場合などに、溜まった分を一気に送らないための上限である。
-const MAX_CATCH_UP_OBJECTS: u32 = 10;
+/// Tokio のタイマー起床は要求した時刻より遅れることがある。この範囲の遅れは
+/// catch-up して、指定した Object レートを維持する。
+const MAX_CATCH_UP_LAG: Duration = Duration::from_millis(100);
+
+/// 遅れが大きい場合でも一度に追いつく Object 数の上限
+///
+/// 長時間の書き込み待ちなどで期日を大きく過ぎた場合に、Object を一気に送らないための
+/// 上限である。遅れの許容量は `MAX_CATCH_UP_LAG` とこの Object 数分の短い方にする。
+const MAX_CATCH_UP_OBJECTS: u32 = 1_000;
 
 /// LOC の Timestamp に使うタイムスケール (1 秒 = 1,000,000)
 const LOC_TIMESCALE: u64 = 1_000_000;
@@ -625,13 +632,18 @@ impl Publisher {
 
     /// 次の送信時刻を 1 周期進める
     ///
-    /// 遅れが `MAX_CATCH_UP_OBJECTS` 周期分を超えた場合は現在時刻から仕切り直す
-    /// (Forward State 0 からの復帰時などに、溜まった分を一気に送らないため)。
+    /// 遅れが許容範囲を超えた場合は現在時刻から仕切り直す
     fn advance_next_send(&mut self) {
-        let now = tokio::time::Instant::now();
+        self.advance_next_send_at(tokio::time::Instant::now());
+    }
+
+    /// 現在時刻を指定して次の送信時刻を進める
+    fn advance_next_send_at(&mut self, now: tokio::time::Instant) {
         let mut next = self.next_send + self.period;
-        let catch_up =
-            Duration::from_secs_f64(self.period.as_secs_f64() * f64::from(MAX_CATCH_UP_OBJECTS));
+        // Object 数上限と時間上限の短い方を使う。高レートでは Object 数でバーストを抑え、
+        // 低レートでは時間で抑える。
+        let object_limit = self.period.mul_f64(f64::from(MAX_CATCH_UP_OBJECTS));
+        let catch_up = object_limit.min(MAX_CATCH_UP_LAG);
         if next + catch_up < now {
             next = now + self.period;
         }
@@ -2495,6 +2507,54 @@ mod tests {
             publisher.next_send
         );
         assert!(!publisher.is_due(before), "進めた分だけ期日が先になること");
+    }
+
+    /// 通常のタイマージッタは catch-up すること
+    #[test]
+    fn advance_next_send_catches_up_timer_jitter() {
+        let now = tokio::time::Instant::now();
+        let mut publisher = Publisher::new(
+            TrackConfig {
+                name: "video".to_string(),
+                object_rate: 10_000.0,
+                object_size: 100,
+                delivery: DeliveryMode::Subgroup,
+            },
+            1,
+            now,
+            1160,
+        );
+        publisher.on_accepted(0);
+        publisher.next_send = now - Duration::from_millis(5);
+        publisher.advance_next_send_at(now);
+        assert!(
+            publisher.next_send < now,
+            "通常のタイマージッタで送信予定を現在時刻へ戻してはならない"
+        );
+    }
+
+    /// 長い停止の後は現在時刻から送信を再開すること
+    #[test]
+    fn advance_next_send_resets_after_long_stall() {
+        let now = tokio::time::Instant::now();
+        let mut publisher = Publisher::new(
+            TrackConfig {
+                name: "video".to_string(),
+                object_rate: 10_000.0,
+                object_size: 100,
+                delivery: DeliveryMode::Subgroup,
+            },
+            1,
+            now,
+            1160,
+        );
+        publisher.on_accepted(0);
+        publisher.next_send = now - Duration::from_millis(500);
+        publisher.advance_next_send_at(now);
+        assert!(
+            publisher.next_send > now,
+            "長い停止の後は現在時刻から送信を再開すること"
+        );
     }
 
     /// 受理前は送信予定が無く、受理後に送信対象になること
