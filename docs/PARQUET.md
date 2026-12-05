@@ -4,14 +4,14 @@ zakuro-rs は WebRTC の統計情報を、[ake](https://crates.io/crates/ake) (S
 
 ## ファイル生成
 
-- 1 プロセスにつき 1 つのセッションを生成します
-- セッションは起動時刻から決まる名前 `zakuro_YYYYMMDD_HHMMSS_mmm` (UTC) のディレクトリです
 - ストアのルートは `--parquet-output-dir <DIR>` で指定します (デフォルトはカレントディレクトリ)
-- セグメントはストアのルートの下に `tables/<テーブル名>/<セッション名>/000000.parquet` の形で公開されます
+- セグメントはストアのルートの下に `tables/<テーブル名>/partition_ms=<幅>/partition_start_ms=<開始時刻>/<連番>.parquet` の形で公開されます
+- パーティションの幅は既定で 1 時間 (3600000 ミリ秒) です。開始時刻は UTC のエポックミリ秒で、幅の倍数になります
+- パーティションは実行をまたいで共有されます。同じストアへ複数回起動した試験のセグメントは同じパーティションに集まり、連番は既存の続きから振られます
+- 同じ出力ディレクトリへの同時実行は想定していません。同時に走らせる場合は実行ごとに別のディレクトリを指定してください
+- 以前のセッションディレクトリ形式 (`tables/<テーブル名>/<セッション名>/`) のストアは開けません。ake が旧レイアウトとして復旧を拒否するため、新しいディレクトリを指定してください
 - `--parquet-interval <SEC>` で統計の書き込み間隔を指定します (デフォルトは 1.0 秒)
 - `--no-parquet-output` で Parquet 出力を無効化できます
-- 同じセッション名のセグメントが既にある場合は起動を拒否します (ミリ秒単位で衝突することは通常無いが念のため)
-- 複数回起動した試験のセグメントは、セッションごとに分かれて同じストアに集まります
 - 途中でプロセスが終わっても、確定済みのセグメント (`.parquet` で終わるファイル) は常に完全な Parquet ファイルです。書き込み中の `.tmp` ファイルは次回起動時に削除されます
 
 ## 書き込み
@@ -120,12 +120,14 @@ MOQ 版 (`zakuro-moq`) は Parquet 出力を持ちません。
 
 ## DuckDB での読み方
 
-保存したファイルは変換せずに DuckDB で読めます。セッションをまたぐ場合はワイルドカードを使います。
+保存したファイルは変換せずに DuckDB で読めます。パーティションをまたぐ場合はワイルドカードを使います。
 
 ```sql
 SELECT kind, packets_received
-FROM read_parquet('tables/rtc_stats_inbound_rtp/*/000000.parquet');
+FROM read_parquet('tables/rtc_stats_inbound_rtp/partition_ms=*/partition_start_ms=*/*.parquet');
 ```
+
+`hive_partitioning = true` を指定すると、`partition_ms` と `partition_start_ms` が読み出し結果の列として使えます。
 
 スキーマの違うファイルが混ざっている場合は `read_parquet(..., union_by_name = true)` を指定してください。スキーマはファイルごとに決まります。VARIANT 列は `json_extract` や `from_json` で展開します。
 
@@ -137,21 +139,21 @@ FROM read_parquet('tables/rtc_stats_inbound_rtp/*/000000.parquet');
 SELECT version, config_mode,
        min_by(timestamp, kind = 'start') AS start_timestamp,
        min_by(timestamp, kind = 'stop') AS stop_timestamp
-FROM read_parquet('tables/zakuro/*/000000.parquet')
+FROM read_parquet('tables/zakuro/partition_ms=*/partition_start_ms=*/*.parquet')
 GROUP BY version, config_mode;
 ```
 
 ### instance 別接続数
 
 ```sql
-SELECT instance_id, channel_id, COUNT(*) FROM read_parquet('tables/connection/*/*.parquet')
+SELECT instance_id, channel_id, COUNT(*) FROM read_parquet('tables/connection/partition_ms=*/partition_start_ms=*/*.parquet')
 GROUP BY instance_id, channel_id;
 ```
 
 ### 合否の集計
 
 ```sql
-SELECT outcome, failure_reason, COUNT(*) FROM read_parquet('tables/connection_lifecycle/*/*.parquet')
+SELECT outcome, failure_reason, COUNT(*) FROM read_parquet('tables/connection_lifecycle/partition_ms=*/partition_start_ms=*/*.parquet')
 GROUP BY outcome, failure_reason ORDER BY COUNT(*) DESC;
 ```
 
@@ -167,7 +169,7 @@ SELECT end_reason,
        COUNT(*) AS connections,
        COUNT(offer_received_at) AS signaling_ok,
        COUNT(webrtc_connected_at) AS webrtc_ok
-FROM read_parquet('tables/connection_lifecycle/*/*.parquet')
+FROM read_parquet('tables/connection_lifecycle/partition_ms=*/partition_start_ms=*/*.parquet')
 GROUP BY end_reason;
 ```
 
@@ -179,7 +181,7 @@ GROUP BY end_reason;
 SELECT instance_id,
        COUNT(*) AS connections,
        ROUND(AVG(epoch(webrtc_connected_at - attempt_started_at)), 3) AS avg_seconds
-FROM read_parquet('tables/connection_lifecycle/*/*.parquet')
+FROM read_parquet('tables/connection_lifecycle/partition_ms=*/partition_start_ms=*/*.parquet')
 WHERE webrtc_connected_at IS NOT NULL
 GROUP BY instance_id;
 ```

@@ -17,19 +17,6 @@ use super::rows::{
     RtcStatsRemoteOutboundRtpRow, RtcStatsTransportRow, StatsSample,
 };
 
-/// ake のセッション名 `zakuro_{YYYYMMDD}_{HHMMSS}_{mmm}` を UTC で生成する
-///
-/// `jiff` クレートで UTC 暦時刻を整形する。`mmm` はミリ秒 3 桁。
-/// セッション名は Parquet ストアの中のディレクトリ名になる。
-pub(crate) fn generate_session_name() -> String {
-    let ts = jiff::Timestamp::now();
-    let date = ts.strftime("%Y%m%d").to_string();
-    let time = ts.strftime("%H%M%S").to_string();
-    // ミリ秒部分は subsec 経由で取り出す
-    let millis = ts.as_millisecond() % 1000;
-    format!("zakuro_{date}_{time}_{millis:03}")
-}
-
 // ============================================================================
 // offer メッセージからの connection_id / session_id 抽出
 // ============================================================================
@@ -1760,23 +1747,5 @@ mod tests {
     #[test]
     fn parse_offer_ids_returns_none_for_invalid_json() {
         assert!(parse_offer_ids("{not json").is_none());
-    }
-
-    // ---- セッション名生成 ----
-
-    #[test]
-    fn generate_session_name_matches_pattern() {
-        let name = generate_session_name();
-        // zakuro_YYYYMMDD_HHMMSS_mmm 形式 (ake のセッション名は ASCII 英数字と _ のみ)
-        assert!(
-            name.starts_with("zakuro_"),
-            "セッション名が期待する前置でない: {name}"
-        );
-        // セパレータ _ で 4 区画 (zakuro, date, time, millis)
-        let parts: Vec<&str> = name.split('_').collect();
-        assert_eq!(parts.len(), 4, "セッション名の区画数が期待と違う: {name}");
-        assert_eq!(parts[1].len(), 8, "日付部分は 8 桁のべき: {name}");
-        assert_eq!(parts[2].len(), 6, "時刻部分は 6 桁のべき: {name}");
-        assert_eq!(parts[3].len(), 3, "ミリ秒部分は 3 桁のべき: {name}");
     }
 }

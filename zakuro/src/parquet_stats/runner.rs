@@ -113,6 +113,21 @@ impl FileStore {
                 }
                 Event::IoCompleted { operation }
             }
+            Action::DeleteDirectory { path, .. } => {
+                // 期限切れのパーティションを削除する。ファイルの削除と同じく、
+                // 対象が存在しない場合は成功として扱ってよい (ake の仕様)。
+                match fs::remove_dir_all(self.resolve(&path)) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        rtc_log_warning!(
+                            "[parquet] delete directory failed: path={path:?}, error={error}"
+                        );
+                        return Event::IoFailed { operation };
+                    }
+                }
+                Event::IoCompleted { operation }
+            }
         }
     }
 

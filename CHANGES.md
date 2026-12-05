@@ -4,7 +4,7 @@
 
 - [CHANGE] CLI 引数 `--fake-video-capture` を `--input-y4m` にリネームする
   - @voluntas
-- [CHANGE] 統計情報の出力を DuckDB ファイルから ake を使った Parquet ストアへ変更する (CLI 引数を `--parquet-output-dir` / `--parquet-interval` / `--no-parquet-output` にリネーム。セグメントは `tables/<テーブル名>/<セッション名>/` の下に生成し、`pk` 列とシーケンス、インデックスを廃止する。`zakuro` テーブルは追記専用のため `kind` 列を持つ start / stop の 2 行で記録する)
+- [CHANGE] 統計情報の出力を DuckDB ファイルから ake を使った Parquet ストアへ変更する (CLI 引数を `--parquet-output-dir` / `--parquet-interval` / `--no-parquet-output` にリネーム。セグメントは `tables/<テーブル名>/partition_ms=<幅>/partition_start_ms=<開始時刻>/` の下に生成し、`pk` 列とシーケンス、インデックスを廃止する。`zakuro` テーブルは追記専用のため `kind` 列を持つ start / stop の 2 行で記録する)
   - @voluntas
 - [ADD] Parquet ストア (ake) への統計情報出力 (`--parquet-output-dir` / `--parquet-interval` / `--no-parquet-output`) に対応する
   - @voluntas

@@ -231,11 +231,10 @@ POST /rpc          → JSON-RPC 2.0
 | nojson | 0.3 | JSON / JSONC パース |
 | noargs | 0.4 | CLI 引数パース |
 | aws-lc-rs | 1.18 | 暗号ライブラリ (乱数生成) |
-| jiff | 1.0 | UTC タイムスタンプ整形 (Parquet ストアのセッション名生成用) |
 | tokio | 1.53 | 非同期ランタイム |
 | tokio-stream | 0.1 | Stream ラッパー (ReceiverStream, IntervalStream) |
 | tokio-util | 0.7 | CancellationToken, DelayQueue |
-| ake | 2026.1.0-canary.1 | 追記専用ストレージエンジン (統計を Parquet ファイルとして出力) |
+| ake | 2026.1.0-canary.4 | 追記専用ストレージエンジン (統計を Parquet ファイルとして出力) |
 
 ### コア機能
 

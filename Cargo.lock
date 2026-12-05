@@ -13,12 +13,12 @@ dependencies = [
 
 [[package]]
 name = "ake"
-version = "2026.1.0-canary.1"
+version = "2026.1.0-canary.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "81cf9791cbd1697dca8358e781394b2a538d769c6a00cc815335353df030e27b"
+checksum = "c5354602ce678cb4775d725483f6fb031b7114844a701d98efe79358aa75aaeb"
 dependencies = [
  "nojson",
- "ruzstd",
+ "shiguredo_zstd",
 ]
 
 [[package]]
@@ -654,58 +654,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "jiff"
-version = "1.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c5e77cbfb9fff4798e283c2d69dff39fc2c45e7da017e5ce95b654e46ea41236"
-dependencies = [
- "jiff-core",
- "jiff-static",
- "jiff-tzdb-platform",
- "log",
- "portable-atomic",
- "portable-atomic-util",
- "serde_core",
- "windows-link",
-]
-
-[[package]]
-name = "jiff-core"
-version = "1.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b6b46a105a9874634dd96231021526bf24ca04955a5998c59a9c7666e634b7b8"
-dependencies = [
- "log",
-]
-
-[[package]]
-name = "jiff-static"
-version = "1.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e9067a0b23e5be3147d56b2dcf652b18e6b1364caca93fb157653b6fbcab23a9"
-dependencies = [
- "jiff-core",
- "proc-macro2",
- "quote",
- "syn 3.0.9",
-]
-
-[[package]]
-name = "jiff-tzdb"
-version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "12e71a1b68a875a44a33bb7a1dd84392cb77145a3367a552a3cfe6a4f5cf3afc"
-
-[[package]]
-name = "jiff-tzdb-platform"
-version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dc65b284afcfa8f6cf189c7274c805505314a7ab975c60e1f548bff56525420e"
-dependencies = [
- "jiff-tzdb",
-]
-
-[[package]]
 name = "jni"
 version = "0.22.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -960,21 +908,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
-name = "portable-atomic"
-version = "1.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85"
-
-[[package]]
-name = "portable-atomic-util"
-version = "0.2.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "10ab3eb7f3becc3a1cbc4f2c6f20267996cfc1a6467a873763411b136a122715"
-dependencies = [
- "portable-atomic",
-]
-
-[[package]]
 name = "powerfmt"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1223,12 +1156,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ruzstd"
-version = "0.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
-
-[[package]]
 name = "same-file"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1354,7 +1281,7 @@ checksum = "7db6788a921e17a85903bddd18464d99c79d5fb3b6cf5193b90373a075fa35c0"
 [[package]]
 name = "shiguredo_moqt"
 version = "2026.0.0"
-source = "git+https://github.com/shiguredo/moqt-rs?rev=b4f015ef2d166e0ecde96da39fc7965c0efc7ade#b4f015ef2d166e0ecde96da39fc7965c0efc7ade"
+source = "git+https://github.com/shiguredo/moqt-rs?rev=dc4b2d5c3c94d2c6afbe0164ac83f40eebf986a7#dc4b2d5c3c94d2c6afbe0164ac83f40eebf986a7"
 dependencies = [
  "base64ct",
  "hashbrown 0.17.1",
@@ -1446,6 +1373,12 @@ dependencies = [
  "noflate",
  "shiguredo_http11",
 ]
+
+[[package]]
+name = "shiguredo_zstd"
+version = "2026.1.0-canary.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "36a606803bd52f464e1565e6480929071caa175122a37c4bd2518a26a970cb64"
 
 [[package]]
 name = "shlex"
@@ -2206,7 +2139,6 @@ dependencies = [
  "annotate-snippets",
  "aws-lc-rs",
  "insta",
- "jiff",
  "log",
  "noargs",
  "nojson",

@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use ake::config::EngineConfig;
 use ake::engine::Engine;
@@ -58,8 +58,6 @@ const MAX_CONSECUTIVE_ERRORS: u32 = 10;
 pub(crate) struct ParquetWriterConfig {
     /// ストアのルートディレクトリ (main 側で output_dir から作る)
     pub(crate) store_root: PathBuf,
-    /// ake エンジンのセッション名 (main 側で起動時刻から生成する)
-    pub(crate) session_name: String,
     /// VirtualClient の get_stats 呼び出し間隔
     pub(crate) interval: Duration,
     /// `--no-parquet-output` 指定時は false
@@ -101,13 +99,21 @@ impl ParquetStatsWriter {
         let dropped_for_writer = Arc::clone(&dropped_count);
         let store = FileStore::new(config.store_root);
         let started = Instant::now();
+        // ake は時計を持たないため、起動時の実時刻をパーティションの起点として渡す。
+        // 既定値の 0 のままにすると Unix エポック起点のパーティションへ書いてしまう。
+        // 単調時計の起点は 0 とし、以降は started からの経過ミリ秒を渡す。
+        let initial_wall_ms = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_millis() as u64)
+            .unwrap_or_default();
 
         let join_handle = tokio::task::spawn_blocking(move || {
             // ake は Sans I/O のため、起動時のファイル列挙とテーブルの作成を
             // ここで実行してから受信ループへ進む
             let init_result: std::result::Result<(Engine, TableIds), AppError> = (|| {
-                let mut engine =
-                    Engine::new(EngineConfig::new(&config.session_name)).map_err(AppError::from)?;
+                let mut engine_config = EngineConfig::new();
+                engine_config.initial_wall_ms = initial_wall_ms;
+                let mut engine = Engine::new(engine_config).map_err(AppError::from)?;
                 store.run(&mut engine)?;
                 let mut ready: Option<(usize, usize)> = None;
                 while let Some(notification) = engine.poll_notification() {
@@ -115,14 +121,15 @@ impl ParquetStatsWriter {
                         Notification::Ready {
                             deleted_incomplete_segments,
                             deleted_superseded_segments,
+                            ..
                         } => {
                             ready =
                                 Some((deleted_incomplete_segments, deleted_superseded_segments));
                         }
-                        Notification::RecoveryFailed => {
-                            return Err(AppError::Message(ErrorMessage::new(
-                                "parquet engine failed to recover the store",
-                            )));
+                        Notification::RecoveryFailed { reason } => {
+                            return Err(AppError::Message(ErrorMessage::new(format!(
+                                "parquet engine failed to recover the store: {reason}"
+                            ))));
                         }
                         other => {
                             return Err(AppError::Message(ErrorMessage::new(format!(
@@ -160,9 +167,8 @@ impl ParquetStatsWriter {
             };
 
             rtc_log_info!(
-                "[parquet] writer started: root={:?}, session={}, interval={:.2}s",
+                "[parquet] writer started: root={:?}, interval={:.2}s",
                 store.root(),
-                config.session_name,
                 config.interval.as_secs_f64()
             );
 
@@ -480,6 +486,7 @@ async fn writer_run_loop(
             &tables,
             &controls,
             pending,
+            started.elapsed().as_millis() as u64,
             &dropped_count,
         ) {
             Ok(false) => consecutive_errors = 0,
@@ -628,6 +635,7 @@ fn flush_writes(
     tables: &TableIds,
     controls: &[WriteCommand],
     samples: HashMap<(u32, u32), StatsSample>,
+    monotonic_ms: u64,
     dropped_count: &AtomicU64,
 ) -> Result<bool> {
     let mut zakuro_rows: Vec<InsertZakuroRow> = Vec::new();
@@ -690,6 +698,7 @@ fn flush_writes(
         tables.zakuro,
         "zakuro",
         &zakuro_rows,
+        monotonic_ms,
         zakuro_batch,
         dropped_count,
     );
@@ -698,6 +707,7 @@ fn flush_writes(
         tables.scenario,
         "zakuro_scenario",
         &scenarios,
+        monotonic_ms,
         scenario_batch,
         dropped_count,
     );
@@ -706,6 +716,7 @@ fn flush_writes(
         tables.connection,
         "connection",
         &connections,
+        monotonic_ms,
         connection_batch,
         dropped_count,
     );
@@ -714,6 +725,7 @@ fn flush_writes(
         tables.lifecycle,
         "connection_lifecycle",
         &lifecycles,
+        monotonic_ms,
         lifecycle_batch,
         dropped_count,
     );
@@ -722,6 +734,7 @@ fn flush_writes(
         tables.codec,
         "rtc_stats_codec",
         &codecs,
+        monotonic_ms,
         codec_batch,
         dropped_count,
     );
@@ -730,6 +743,7 @@ fn flush_writes(
         tables.inbound,
         "rtc_stats_inbound_rtp",
         &inbound,
+        monotonic_ms,
         inbound_rtp_batch,
         dropped_count,
     );
@@ -738,6 +752,7 @@ fn flush_writes(
         tables.outbound,
         "rtc_stats_outbound_rtp",
         &outbound,
+        monotonic_ms,
         outbound_rtp_batch,
         dropped_count,
     );
@@ -746,6 +761,7 @@ fn flush_writes(
         tables.media_source,
         "rtc_stats_media_source",
         &media_source,
+        monotonic_ms,
         media_source_batch,
         dropped_count,
     );
@@ -754,6 +770,7 @@ fn flush_writes(
         tables.remote_inbound,
         "rtc_stats_remote_inbound_rtp",
         &remote_inbound,
+        monotonic_ms,
         remote_inbound_rtp_batch,
         dropped_count,
     );
@@ -762,6 +779,7 @@ fn flush_writes(
         tables.remote_outbound,
         "rtc_stats_remote_outbound_rtp",
         &remote_outbound,
+        monotonic_ms,
         remote_outbound_rtp_batch,
         dropped_count,
     );
@@ -770,6 +788,7 @@ fn flush_writes(
         tables.data_channel,
         "rtc_stats_data_channel",
         &data_channel,
+        monotonic_ms,
         data_channel_batch,
         dropped_count,
     );
@@ -778,6 +797,7 @@ fn flush_writes(
         tables.transport,
         "rtc_stats_transport",
         &transport,
+        monotonic_ms,
         transport_batch,
         dropped_count,
     );
@@ -786,6 +806,7 @@ fn flush_writes(
         tables.candidate_pair,
         "rtc_stats_candidate_pair",
         &candidate_pair,
+        monotonic_ms,
         candidate_pair_batch,
         dropped_count,
     );
@@ -794,6 +815,7 @@ fn flush_writes(
         tables.local_candidate,
         "rtc_stats_local_candidate",
         &local_candidates,
+        monotonic_ms,
         local_candidate_batch,
         dropped_count,
     );
@@ -802,6 +824,7 @@ fn flush_writes(
         tables.remote_candidate,
         "rtc_stats_remote_candidate",
         &remote_candidates,
+        monotonic_ms,
         remote_candidate_batch,
         dropped_count,
     );
@@ -810,6 +833,7 @@ fn flush_writes(
         tables.peer_connection,
         "rtc_stats_peer_connection",
         &peer_connection,
+        monotonic_ms,
         peer_connection_batch,
         dropped_count,
     );
@@ -818,6 +842,7 @@ fn flush_writes(
         tables.media_playout,
         "rtc_stats_media_playout",
         &media_playout,
+        monotonic_ms,
         media_playout_batch,
         dropped_count,
     );
@@ -826,6 +851,7 @@ fn flush_writes(
         tables.certificate,
         "rtc_stats_certificate",
         &certificates,
+        monotonic_ms,
         certificate_batch,
         dropped_count,
     );
@@ -853,19 +879,19 @@ fn append_rows<T>(
     table: TableId,
     table_name: &str,
     rows: &[T],
+    monotonic_ms: u64,
     batch: impl Fn(&[T]) -> std::result::Result<ake::parquet::column::ColumnBatch, ake::error::Error>,
     dropped_count: &AtomicU64,
 ) -> bool {
     if rows.is_empty() {
         return false;
     }
-    let result =
-        batch(rows)
-            .map_err(AppError::from)
-            .and_then(|batch| match engine.append(table, &batch) {
-                Ok(()) => Ok(()),
-                Err(error) => Err(AppError::from(error)),
-            });
+    let result = batch(rows).map_err(AppError::from).and_then(|batch| {
+        match engine.append(table, &batch, monotonic_ms) {
+            Ok(()) => Ok(()),
+            Err(error) => Err(AppError::from(error)),
+        }
+    });
     match result {
         Ok(()) => false,
         Err(error) => {
@@ -885,12 +911,39 @@ fn append_rows<T>(
 fn drain_notifications(engine: &mut Engine, dropped_count: &AtomicU64) {
     while let Some(notification) = engine.poll_notification() {
         match notification {
-            Notification::Ready { .. } | Notification::RecoveryFailed => {
+            Notification::Ready { .. } | Notification::RecoveryFailed { .. } => {
                 // 初期化時にしか現れないはずの通知
                 rtc_log_warning!("[parquet] unexpected engine notification in the loop");
             }
             Notification::SegmentSealed { .. } => {}
             Notification::CommitCompleted { .. } => {}
+            // 保持期間を設定していないため、次の 3 つは通常は到達しない。
+            // 将来の設定追加に備えて、ワイルドカードではなく個別に扱う。
+            Notification::PartitionDropped {
+                table,
+                partition_start_ms,
+                segments,
+                bytes,
+            } => {
+                rtc_log_info!(
+                    "[parquet] partition dropped: table={table}, partition_start_ms={partition_start_ms}, segments={segments}, bytes={bytes}"
+                );
+            }
+            Notification::PartitionDropFailed {
+                table,
+                partition_start_ms,
+                segments,
+                bytes,
+            } => {
+                rtc_log_warning!(
+                    "[parquet] partition drop failed: table={table}, partition_start_ms={partition_start_ms}, segments={segments}, bytes={bytes}"
+                );
+            }
+            Notification::CompactionCancelledByRetention => {
+                rtc_log_info!(
+                    "[parquet] compaction cancelled: an input partition was dropped by retention"
+                );
+            }
             Notification::SegmentFailed {
                 path, lost_rows, ..
             } => {
@@ -969,10 +1022,11 @@ mod tests {
     use crate::parquet_stats::stats_json::parse_rtc_stats;
 
     /// テスト用にエンジンを起動しテーブルを作って、(TempDir, Engine, FileStore, TableIds) を返す
-    fn setup_engine(session: &str) -> (tempfile::TempDir, Engine, FileStore, TableIds) {
+    fn setup_engine() -> (tempfile::TempDir, Engine, FileStore, TableIds) {
         let dir = tempfile::TempDir::new().expect("一時ディレクトリの作成に失敗");
         let store = FileStore::new(dir.path().to_path_buf());
-        let mut engine = Engine::new(EngineConfig::new(session)).expect("エンジンを作れること");
+        // テストでは実時刻に依存しないよう、パーティションの起点を既定値 (0) のままにする
+        let mut engine = Engine::new(EngineConfig::new()).expect("エンジンを作れること");
         store.run(&mut engine).expect("起動時の復旧に成功すること");
         while engine.poll_notification().is_some() {}
         let tables = TableIds::create(&mut engine).expect("テーブルを作れること");
@@ -980,29 +1034,37 @@ mod tests {
     }
 
     /// テーブルのセグメントの並びを返す (連番の昇順)
-    fn list_segment_files(root: &Path, table: &str, session: &str) -> Vec<std::path::PathBuf> {
-        let dir = root.join("tables").join(table).join(session);
+    fn list_segment_files(root: &Path, table: &str) -> Vec<std::path::PathBuf> {
+        let dir = root.join("tables").join(table);
         let mut paths = Vec::new();
-        let read = std::fs::read_dir(&dir).expect("セッションディレクトリが読めること");
-        for entry in read {
-            let path = entry.expect("エントリが読めること").path();
-            if path.extension().is_some_and(|ext| ext == "parquet") {
-                paths.push(path);
-            }
-        }
+        collect_segment_files(&dir, &mut paths);
         paths.sort();
         paths
     }
 
+    /// パーティションのディレクトリを再帰的にたどって Parquet セグメントを集める
+    fn collect_segment_files(dir: &Path, paths: &mut Vec<std::path::PathBuf>) {
+        let read = match std::fs::read_dir(dir) {
+            Ok(read) => read,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(error) => {
+                panic!("セグメントのディレクトリを読めない: dir={dir:?}, error={error}")
+            }
+        };
+        for entry in read {
+            let path = entry.expect("エントリが読めること").path();
+            if path.is_dir() {
+                collect_segment_files(&path, paths);
+            } else if path.extension().is_some_and(|ext| ext == "parquet") {
+                paths.push(path);
+            }
+        }
+    }
+
     /// セグメントを全部読み、指定した名前の Int64 カラムの値 (NULL は None) を返す
-    fn read_i64_values(
-        root: &Path,
-        table: &str,
-        session: &str,
-        column_name: &str,
-    ) -> Vec<Option<i64>> {
+    fn read_i64_values(root: &Path, table: &str, column_name: &str) -> Vec<Option<i64>> {
         let mut values = Vec::new();
-        for path in list_segment_files(root, table, session) {
+        for path in list_segment_files(root, table) {
             let bytes = std::fs::read(&path).expect("セグメントを読めること");
             let reader = ParquetReader::new(&bytes).expect("Parquet として読めること");
             let index = reader
@@ -1032,14 +1094,9 @@ mod tests {
     }
 
     /// セグメントを全部読み、指定した名前の文字列カラムの値 (NULL は None) を返す
-    fn read_string_values(
-        root: &Path,
-        table: &str,
-        session: &str,
-        column_name: &str,
-    ) -> Vec<Option<String>> {
+    fn read_string_values(root: &Path, table: &str, column_name: &str) -> Vec<Option<String>> {
         let mut values = Vec::new();
-        for path in list_segment_files(root, table, session) {
+        for path in list_segment_files(root, table) {
             let bytes = std::fs::read(&path).expect("セグメントを読めること");
             let reader = ParquetReader::new(&bytes).expect("Parquet として読めること");
             let index = reader
@@ -1174,39 +1231,29 @@ mod tests {
     /// 複数接続の統計行がバッチとして全部残ることと、共通列が埋まることを確認する
     #[test]
     fn flush_writes_appends_every_connection() {
-        let (_dir, mut engine, store, tables) = setup_engine("flush-test");
+        let (_dir, mut engine, store, tables) = setup_engine();
         let mut pending = HashMap::new();
         absorb_sample(&mut pending, inbound_sample(0, 1, 10));
         absorb_sample(&mut pending, inbound_sample(0, 2, 20));
         absorb_sample(&mut pending, inbound_sample(0, 1, 30));
         let dropped = Arc::new(AtomicU64::new(0));
-        flush_writes(&mut engine, &store, &tables, &[], pending, &dropped)
+        flush_writes(&mut engine, &store, &tables, &[], pending, 0, &dropped)
             .expect("フラッシュが成功すること");
         let root = store.root().to_path_buf();
-        let mut packets = read_i64_values(
-            &root,
-            "rtc_stats_inbound_rtp",
-            "flush-test",
-            "packets_received",
-        );
+        let mut packets = read_i64_values(&root, "rtc_stats_inbound_rtp", "packets_received");
         packets.sort();
         assert_eq!(
             packets,
             vec![Some(20), Some(30)],
             "置き換え後の 2 接続ぶんだけ書かれ、同じ接続は最新サンプルだけが書かれること"
         );
-        let connections = read_string_values(
-            &root,
-            "rtc_stats_inbound_rtp",
-            "flush-test",
-            "connection_id",
-        );
+        let connections = read_string_values(&root, "rtc_stats_inbound_rtp", "connection_id");
         assert!(
             connections.contains(&Some("c-0-1".to_string())),
             "共通列 connection_id が記録されること"
         );
         // pk 列は持たない (Parquet では行番号で代替する)
-        let first_segment = list_segment_files(&root, "rtc_stats_inbound_rtp", "flush-test")
+        let first_segment = list_segment_files(&root, "rtc_stats_inbound_rtp")
             .first()
             .expect("inbound テーブルのセグメントがあること")
             .clone();
@@ -1235,7 +1282,7 @@ mod tests {
     /// writer ループは、溜まった同一接続のサンプルを最新だけ書く
     #[test]
     fn writer_run_loop_coalesces_queued_samples() {
-        let (_dir, engine, store, tables) = setup_engine("coalesce-test");
+        let (_dir, engine, store, tables) = setup_engine();
         let (control_tx, control_rx) = mpsc::unbounded_channel::<WriteCommand>();
         let (stats_tx, stats_rx) = mpsc::channel::<StatsSample>(8);
         stats_tx
@@ -1259,12 +1306,7 @@ mod tests {
             )
             .await;
         });
-        let packets = read_i64_values(
-            _dir.path(),
-            "rtc_stats_inbound_rtp",
-            "coalesce-test",
-            "packets_received",
-        );
+        let packets = read_i64_values(_dir.path(), "rtc_stats_inbound_rtp", "packets_received");
         assert_eq!(
             packets,
             vec![Some(77)],
@@ -1275,7 +1317,7 @@ mod tests {
     /// zakuro テーブルに start 行と stop 行が書かれること
     #[test]
     fn flush_writes_writes_start_and_stop_rows() {
-        let (_dir, mut engine, store, tables) = setup_engine("zakuro-test");
+        let (_dir, mut engine, store, tables) = setup_engine();
         let start = WriteCommand::InsertZakuro(Box::new(InsertZakuroRow {
             kind: "start",
             version: Some("test-version".to_string()),
@@ -1297,6 +1339,7 @@ mod tests {
             &tables,
             &[start],
             HashMap::new(),
+            0,
             &dropped,
         )
         .expect("start 行のフラッシュが成功すること");
@@ -1306,17 +1349,18 @@ mod tests {
             &tables,
             &[stop],
             HashMap::new(),
+            0,
             &dropped,
         )
         .expect("stop 行のフラッシュが成功すること");
         let root = store.root().to_path_buf();
-        let kinds = read_string_values(&root, "zakuro", "zakuro-test", "kind");
+        let kinds = read_string_values(&root, "zakuro", "kind");
         assert_eq!(
             kinds,
             vec![Some("start".to_string()), Some("stop".to_string())],
             "start 行と stop 行が追記されること"
         );
-        let versions = read_string_values(&root, "zakuro", "zakuro-test", "version");
+        let versions = read_string_values(&root, "zakuro", "version");
         assert_eq!(
             versions,
             vec![Some("test-version".to_string()), None],

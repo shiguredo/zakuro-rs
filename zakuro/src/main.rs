@@ -461,36 +461,18 @@ async fn async_main() -> Result<()> {
         None
     };
 
-    // Parquet ストアのセッション名を生成する (UTC タイムスタンプ付き、1 プロセス 1 セッション)
     // --no-parquet-output 指定時は書き込みを行わず noop クライアントになる
     let parquet_enabled = !common.no_parquet_output;
-    let parquet_session_name = if parquet_enabled {
-        let session_name = parquet_stats::generate_session_name();
-        // 同じセッション名のセグメントが既にある場合は、試験の結果が混ざるため起動を拒否する
-        // (ミリ秒単位で衝突することは通常無いが念のため)
-        let root = std::path::Path::new(&common.parquet_output_dir);
-        for name in parquet_stats::schema::table_names() {
-            let dir = root.join("tables").join(name).join(&session_name);
-            if dir.exists() {
-                return Err(ErrorMessage::new(format!(
-                    "Parquet session directory already exists: {}",
-                    dir.display()
-                ))
-                .into());
-            }
-        }
-        Some(session_name)
-    } else {
-        None
-    };
 
     // Parquet writer の起動 (init readiness ハンドシェイクでエンジンの初期化完了を待つ)
+    // ake のパーティションは実行をまたいで共有されるため、同じ出力ディレクトリへの
+    // 同時実行は想定しない (docs/PARQUET.md を参照)。
     let parquet_config = parquet_stats::ParquetWriterConfig {
-        store_root: parquet_session_name
-            .as_ref()
-            .map(|_| std::path::PathBuf::from(&common.parquet_output_dir))
-            .unwrap_or_default(),
-        session_name: parquet_session_name.unwrap_or_default(),
+        store_root: if parquet_enabled {
+            std::path::PathBuf::from(&common.parquet_output_dir)
+        } else {
+            std::path::PathBuf::new()
+        },
         interval: Duration::from_secs_f64(common.parquet_interval),
         enabled: parquet_enabled,
     };
@@ -1373,7 +1355,6 @@ mod tests {
         let dir = tempfile::TempDir::new().expect("一時ディレクトリの作成に失敗");
         let writer = parquet_stats::ParquetStatsWriter::start(parquet_stats::ParquetWriterConfig {
             store_root: dir.path().to_path_buf(),
-            session_name: "shutdown-test".to_string(),
             interval: Duration::from_secs(1),
             enabled: true,
         })

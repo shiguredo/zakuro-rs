@@ -1,12 +1,12 @@
 //! Parquet ストア (ake) への統計情報書き込み
 //!
-//! 1 プロセスにつき 1 つのセッション (起動時刻を名前に持つディレクトリ) を生成し、
 //! Zakuro の起動情報・シナリオ設定・接続情報・WebRTC RTCStats を定期的に
 //! Parquet ファイル (ake のセグメント) として保存する。
 //!
 //! ストアの配置は `--parquet-output-dir` 直下であり、セグメントは
-//! `tables/<テーブル名>/<セッション名>/000000.parquet` の形で公開される。
-//! 複数回起動した試験のセグメントは、セッションごとに分かれて同じストアに集まる。
+//! `tables/<テーブル名>/partition_ms=<幅>/partition_start_ms=<開始時刻>/<連番>.parquet`
+//! の形で公開される。パーティションは実行をまたいで共有されるため、同じストアへ
+//! 複数回起動した試験のセグメントが同じパーティションに集まる。
 //!
 //! 書き込みは VirtualClient (= 1 Sora connection) ごとに
 //! `sora_sdk::SoraConnectionHandle::get_stats()` を `--parquet-interval` 秒間隔で呼び、
@@ -32,7 +32,6 @@ pub(crate) use rows::{
     InsertZakuroScenarioRow, WriteCommand,
 };
 pub(crate) use stats_json::{
-    CandidateIdentity, CodecIdentity, build_config_json, generate_session_name, parse_offer_ids,
-    parse_rtc_stats,
+    CandidateIdentity, CodecIdentity, build_config_json, parse_offer_ids, parse_rtc_stats,
 };
 pub(crate) use writer::{ParquetClient, ParquetStatsWriter, ParquetWriterConfig};

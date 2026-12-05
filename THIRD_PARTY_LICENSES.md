@@ -118,7 +118,7 @@ zakuro は多数の Cargo クレートに依存する。以下は `Cargo.lock` �
 | クレート | バージョン | ライセンス (SPDX) |
 |---|---|---|
 | aho-corasick | 1.1.5 | Unlicense OR MIT |
-| ake | 2026.1.0-canary.1 | Apache-2.0 |
+| ake | 2026.1.0-canary.4 | Apache-2.0 |
 | allocator-api2 | 0.2.21 | MIT OR Apache-2.0 |
 | annotate-snippets | 0.12.18 | MIT OR Apache-2.0 |
 | anstyle | 1.0.14 | MIT OR Apache-2.0 |
@@ -188,11 +188,6 @@ zakuro は多数の Cargo クレートに依存する。以下は `Cargo.lock` �
 | indexmap | 2.14.2 | Apache-2.0 OR MIT |
 | insta | 1.49.0 | Apache-2.0 |
 | itertools | 0.13.0 | MIT OR Apache-2.0 |
-| jiff | 1.0.2 | Unlicense OR MIT |
-| jiff-core | 1.0.1 | Unlicense OR MIT |
-| jiff-static | 1.0.2 | Unlicense OR MIT |
-| jiff-tzdb | 1.0.0 | Unlicense OR MIT |
-| jiff-tzdb-platform | 1.0.0 | Unlicense OR MIT |
 | jni | 0.22.4 | MIT OR Apache-2.0 |
 | jni-macros | 0.22.4 | MIT OR Apache-2.0 |
 | jni-sys | 0.4.1 | MIT OR Apache-2.0 |
@@ -224,8 +219,6 @@ zakuro は多数の Cargo クレートに依存する。以下は `Cargo.lock` �
 | pem | 4.0.0 | MIT |
 | pin-project-lite | 0.2.17 | Apache-2.0 OR MIT |
 | pkg-config | 0.3.34 | MIT OR Apache-2.0 |
-| portable-atomic | 1.15.0 | Apache-2.0 OR MIT |
-| portable-atomic-util | 0.2.8 | Apache-2.0 OR MIT |
 | powerfmt | 0.2.1 | MIT OR Apache-2.0 |
 | prettyplease | 0.2.37 | MIT OR Apache-2.0 |
 | proc-macro2 | 1.0.107 | MIT OR Apache-2.0 |
@@ -249,7 +242,6 @@ zakuro は多数の Cargo クレートに依存する。以下は `Cargo.lock` �
 | rustls-platform-verifier | 0.7.1 | MIT OR Apache-2.0 |
 | rustls-platform-verifier-android | 0.2.0 | MIT OR Apache-2.0 |
 | rustls-webpki | 0.103.15 | ISC |
-| ruzstd | 0.9.1 | MIT |
 | same-file | 1.0.6 | Unlicense/MIT |
 | schannel | 0.1.29 | MIT |
 | security-framework | 3.7.0 | MIT OR Apache-2.0 |
@@ -274,6 +266,7 @@ zakuro は多数の Cargo クレートに依存する。以下は `Cargo.lock` �
 | shiguredo_video_device | 2026.4.0 | Apache-2.0 |
 | shiguredo_webrtc | 0.155.0 | Apache-2.0 |
 | shiguredo_websocket | 2026.3.0 | Apache-2.0 |
+| shiguredo_zstd | 2026.1.0-canary.1 | Apache-2.0 |
 | shlex | 1.3.0 | MIT OR Apache-2.0 |
 | shlex | 2.0.1 | MIT OR Apache-2.0 |
 | signal-hook-registry | 1.4.8 | MIT OR Apache-2.0 |

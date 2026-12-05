@@ -544,14 +544,3 @@ pub(crate) fn table_specs() -> Result<Vec<TableSpec>, AkeError> {
         },
     ])
 }
-
-/// テーブル名の一覧 (`table_specs` と同じ順序)
-///
-/// main 側が、同じセッション名のセグメントが既に無いことを確認するために使う。
-pub(crate) fn table_names() -> Vec<&'static str> {
-    table_specs()
-        .expect("never fails: the built-in schemas are valid")
-        .into_iter()
-        .map(|spec| spec.name)
-        .collect()
-}

@@ -17,14 +17,12 @@ path = "src/main.rs"
 [dependencies]
 # Sans I/O 追記専用ストレージエンジン (統計記録を Parquet ファイルとして出力する)
 # canary は仕様が変わる可能性が高いため、バージョンを固定する
-ake = "2026.1.0-canary.1"
+ake = "=2026.1.0-canary.4"
 # CLI 診断メッセージのソース注釈表示
 annotate-snippets = "0.12"
 # 暗号ライブラリ (乱数生成に利用)
 aws-lc-rs = "1.18"
 
-# UTC タイムスタンプ整形 (Parquet ストアのディレクトリ名生成用)
-jiff = "1.0"
 # 共有クレート (zakuro-core) のログファサードの受け口
 log = "0.4"
 # CLI 引数パース
