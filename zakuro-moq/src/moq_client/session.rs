@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use shiguredo_moqt::decoder::MessageDecoder;
 use shiguredo_moqt::loc::{
@@ -95,6 +95,12 @@ const MAX_CATCH_UP_LAG: Duration = Duration::from_millis(100);
 /// 上限である。遅れの許容量は `MAX_CATCH_UP_LAG` とこの Object 数分の短い方にする。
 const MAX_CATCH_UP_OBJECTS: u32 = 1_000;
 
+/// payload の先頭に置く遅延計測用タイムスタンプの長さ
+const LATENCY_TIMESTAMP_LEN: usize = 8;
+
+/// subscription ごとに保持する遅延サンプルの上限
+const MAX_LATENCY_SAMPLES: usize = 200_000;
+
 /// LOC の Timestamp に使うタイムスケール (1 秒 = 1,000,000)
 const LOC_TIMESCALE: u64 = 1_000_000;
 
@@ -165,6 +171,8 @@ struct SubscriptionState {
     received_bytes: u64,
     /// payload のパターン検査に失敗した数 (`--verify-payload` 指定時のみ)
     mismatched_payloads: u64,
+    /// payload の送信時刻と受信時刻の差 (ns)
+    latencies: Vec<u64>,
 }
 
 impl SubscriptionState {
@@ -178,6 +186,7 @@ impl SubscriptionState {
             received_objects: 0,
             received_bytes: 0,
             mismatched_payloads: 0,
+            latencies: Vec::new(),
         }
     }
 }
@@ -208,6 +217,8 @@ enum DataMessage {
         payload_length: u64,
         /// payload が期待するパターンと一致したか (`--verify-payload` 指定時のみ検査)
         payload_ok: bool,
+        /// payload の送信時刻と受信時刻の差 (ns、`--verify-payload` 指定時のみ)
+        latency_ns: Option<u64>,
     },
     /// stream が終端した
     Closed {
@@ -327,6 +338,11 @@ struct Publisher {
     consecutive_write_failures: u32,
     /// datagram 配送で送る object 1 個のサイズ上限 (バイト)
     datagram_max_size: usize,
+    /// payload の先頭に送信時刻を載せ、購読側で遅延を測る
+    ///
+    /// `--verify-payload` と同時に使う。payload の先頭 8 バイトを UNIX 時刻 (ns) に
+    /// 置き換え、残りを従来のパターンにする。
+    verify_payload: bool,
 }
 
 impl Publisher {
@@ -357,6 +373,7 @@ impl Publisher {
             scratch: Vec::new(),
             consecutive_write_failures: 0,
             datagram_max_size,
+            verify_payload: false,
         }
     }
 
@@ -498,7 +515,9 @@ impl Publisher {
         .map_err(|e| {
             ErrorMessage::new(format!("SUBGROUP_OBJECT のエンコードに失敗しました: {e:?}"))
         })?;
+        let payload_start = buf.len();
         buf.extend_from_slice(payload_bytes);
+        self.stamp_payload(&mut buf, payload_start, payload_bytes.len());
 
         let write_result = {
             let stream = self
@@ -612,7 +631,9 @@ impl Publisher {
         let mut buf = std::mem::take(&mut self.scratch);
         buf.clear();
         buf.extend_from_slice(&header);
+        let payload_start = buf.len();
         buf.extend_from_slice(payload_bytes);
+        self.stamp_payload(&mut buf, payload_start, payload_bytes.len());
         let send_result = handle.send_datagram(&buf).await;
         self.scratch = buf;
         send_result.map_err(|e| {
@@ -648,6 +669,22 @@ impl Publisher {
             next = now + self.period;
         }
         self.next_send = next;
+    }
+
+    /// payload の先頭に送信時刻を書き込む
+    ///
+    /// `--verify-payload` では購読側がこの値と受信時刻の差を遅延として記録する。
+    /// payload が 8 バイト未満の場合は従来のパターンのまま送る。
+    fn stamp_payload(&self, buf: &mut [u8], payload_start: usize, payload_len: usize) {
+        if !self.verify_payload || payload_len < LATENCY_TIMESTAMP_LEN {
+            return;
+        }
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos() as u64;
+        buf[payload_start..payload_start + LATENCY_TIMESTAMP_LEN]
+            .copy_from_slice(&now.to_be_bytes());
     }
 
     /// 開いている subgroup stream を FIN で閉じる
@@ -865,7 +902,10 @@ pub(crate) async fn run(
         .iter()
         .enumerate()
         .map(|(i, track)| {
-            Publisher::new(track.clone(), i as u64 + 1, now, config.datagram_max_size)
+            let mut publisher =
+                Publisher::new(track.clone(), i as u64 + 1, now, config.datagram_max_size);
+            publisher.verify_payload = config.verify_payload;
+            publisher
         })
         .collect();
 
@@ -1033,7 +1073,13 @@ pub(crate) async fn run(
                             }
                         }
                     }
-                    DataMessage::Object { stream_id, object, payload_length, payload_ok } => {
+                    DataMessage::Object {
+                        stream_id,
+                        object,
+                        payload_length,
+                        payload_ok,
+                        latency_ns,
+                    } => {
                         match session.recv_subgroup_object(stream_id, &object) {
                             Ok(acceptance) => {
                                 if matches!(acceptance, TrackDataAcceptance::Accepted) {
@@ -1043,6 +1089,7 @@ pub(crate) async fn run(
                                         alias,
                                         payload_length,
                                         payload_ok,
+                                        latency_ns,
                                         &receive_counters,
                                     );
                                 }
@@ -1291,6 +1338,16 @@ pub(crate) async fn run(
         received_bytes,
         mismatched,
     );
+    if let Some((count, p50, p95, p99, max)) = latency_summary(&subscriptions) {
+        tracing::info!(
+            "MOQT latency: count={} p50_us={} p95_us={} p99_us={} max_us={}",
+            count,
+            p50,
+            p95,
+            p99,
+            max,
+        );
+    }
     for publisher in publishers.iter_mut() {
         publisher.close_stream(&mut session).await;
     }
@@ -1457,6 +1514,7 @@ fn record_received_object(
     track_alias: Option<u64>,
     payload_length: u64,
     payload_ok: bool,
+    latency_ns: Option<u64>,
     counters: &ReceiveCounters,
 ) {
     if let Some(alias) = track_alias
@@ -1468,6 +1526,11 @@ fn record_received_object(
         subscription.received_bytes += payload_length;
         if !payload_ok {
             subscription.mismatched_payloads += 1;
+        }
+        if let Some(latency) = latency_ns
+            && subscription.latencies.len() < MAX_LATENCY_SAMPLES
+        {
+            subscription.latencies.push(latency);
         }
     }
     counters.record(payload_length, payload_ok);
@@ -1544,12 +1607,20 @@ fn handle_received_datagram(
         ))
     })?;
     let payload = &raw[consumed..];
-    let payload_ok = !verify_payload || payload_matches_pattern(payload);
+    let (payload_ok, latency_ns) = if verify_payload {
+        (
+            latency_payload_ok(payload),
+            latency_ns_from_payload(payload),
+        )
+    } else {
+        (true, None)
+    };
     record_received_object(
         subscriptions,
         Some(datagram.track_alias),
         payload.len() as u64,
         payload_ok,
+        latency_ns,
         counters,
     );
     Ok(())
@@ -1731,13 +1802,21 @@ async fn run_data_reader(
         // zakuro-moq の publisher は payload を `位置 % 251` のパターンで埋める。
         // 検査するのは `--verify-payload` 指定時だけにする (実メディアを配信する relay に
         // 接続したときに誤検知しないため)
-        let payload_ok = !verify_payload || payload_matches_pattern(&payload);
+        let (payload_ok, latency_ns) = if verify_payload {
+            (
+                latency_payload_ok(&payload),
+                latency_ns_from_payload(&payload),
+            )
+        } else {
+            (true, None)
+        };
         if tx
             .send(DataMessage::Object {
                 stream_id,
                 object: Box::new(object),
                 payload_length,
                 payload_ok,
+                latency_ns,
             })
             .await
             .is_err()
@@ -1747,12 +1826,48 @@ async fn run_data_reader(
     }
 }
 
-/// 受信 payload が zakuro-moq の publisher のパターン (`位置 % 251`) と一致するか
-fn payload_matches_pattern(payload: &[u8]) -> bool {
+/// 受信 payload が指定位置から zakuro-moq の publisher のパターン (`位置 % 251`) と
+/// 一致するか
+fn payload_matches_pattern_from(payload: &[u8], offset: usize) -> bool {
     payload
         .iter()
         .enumerate()
+        .skip(offset)
         .all(|(i, byte)| *byte == (i % 251) as u8)
+}
+
+/// 遅延計測用 payload のパターンを検査する
+///
+/// 先頭 8 バイトは送信時刻であり、パターン検査の対象外にする。
+fn latency_payload_ok(payload: &[u8]) -> bool {
+    payload.len() >= LATENCY_TIMESTAMP_LEN
+        && payload_matches_pattern_from(payload, LATENCY_TIMESTAMP_LEN)
+}
+
+/// payload 先頭の送信時刻と現在時刻の差を返す
+fn latency_ns_from_payload(payload: &[u8]) -> Option<u64> {
+    let timestamp = payload.get(..LATENCY_TIMESTAMP_LEN)?;
+    let sent_ns = u64::from_be_bytes(timestamp.try_into().ok()?);
+    let now_ns = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos() as u64;
+    Some(now_ns.saturating_sub(sent_ns))
+}
+
+/// subscription の遅延サンプルから percentile (マイクロ秒) を求める
+fn latency_summary(subscriptions: &[SubscriptionState]) -> Option<(usize, u64, u64, u64, u64)> {
+    let mut samples = Vec::new();
+    for subscription in subscriptions {
+        samples.extend_from_slice(&subscription.latencies);
+    }
+    if samples.is_empty() {
+        return None;
+    }
+    samples.sort_unstable();
+    let last = samples.len() - 1;
+    let at = |percent: usize| samples[last * percent / 100] / 1_000;
+    Some((samples.len(), at(50), at(95), at(99), samples[last] / 1_000))
 }
 
 /// stream から 1 チャンク読む (キャンセル時は `Ok(None)`)
@@ -2301,11 +2416,11 @@ mod tests {
     fn payload_pattern_check_accepts_publisher_payload() {
         // publisher は `位置 % 251` で埋める
         let payload: Vec<u8> = (0..1000).map(|i| (i % 251) as u8).collect();
-        assert!(payload_matches_pattern(&payload));
+        assert!(payload_matches_pattern_from(&payload, 0));
 
         // 251 をまたぐ位置でも検査できること
         let long: Vec<u8> = (0..600).map(|i| (i % 251) as u8).collect();
-        assert!(payload_matches_pattern(&long));
+        assert!(payload_matches_pattern_from(&long, 0));
     }
 
     /// 受信 payload が壊れていれば検出できること
@@ -2313,10 +2428,38 @@ mod tests {
     fn payload_pattern_check_detects_mismatch() {
         let mut payload: Vec<u8> = (0..100).map(|i| (i % 251) as u8).collect();
         payload[99] = 0;
-        assert!(!payload_matches_pattern(&payload));
+        assert!(!payload_matches_pattern_from(&payload, 0));
 
         // 空 payload は不一致ではない
-        assert!(payload_matches_pattern(&[]));
+        assert!(payload_matches_pattern_from(&[], 0));
+    }
+
+    /// 遅延計測用 payload の時刻とパターンを復号できること
+    #[test]
+    fn latency_payload_round_trip() {
+        let sent_ns = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos() as u64
+            - 5_000_000;
+        let mut payload: Vec<u8> = (0..(LATENCY_TIMESTAMP_LEN + 100))
+            .map(|i| (i % 251) as u8)
+            .collect();
+        payload[..LATENCY_TIMESTAMP_LEN].copy_from_slice(&sent_ns.to_be_bytes());
+        assert!(latency_payload_ok(&payload));
+        let latency = latency_ns_from_payload(&payload).expect("遅延を復号できること");
+        assert!(latency >= 4_000_000, "遅延が小さすぎる: {latency}");
+    }
+
+    /// 遅延サンプルの percentile を計算できること
+    #[test]
+    fn latency_summary_calculates_percentiles() {
+        let mut subscription = SubscriptionState::new("video".to_string());
+        subscription.latencies = vec![1_000, 2_000, 3_000, 4_000, 5_000];
+        let (count, p50, p95, p99, max) =
+            latency_summary(&[subscription]).expect("サンプルがあること");
+        assert_eq!(count, 5);
+        assert_eq!((p50, p95, p99, max), (3, 4, 4, 5));
     }
 
     /// 最初の object は絶対 ID を Delta として送ること
