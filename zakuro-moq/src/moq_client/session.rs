@@ -101,6 +101,9 @@ const LATENCY_TIMESTAMP_LEN: usize = 8;
 /// subscription ごとに保持する遅延サンプルの上限
 const MAX_LATENCY_SAMPLES: usize = 200_000;
 
+/// セッション中の AKE 集計書き込み間隔
+const AKE_FLUSH_INTERVAL: Duration = Duration::from_secs(1);
+
 /// LOC の Timestamp に使うタイムスケール (1 秒 = 1,000,000)
 const LOC_TIMESCALE: u64 = 1_000_000;
 
@@ -119,6 +122,10 @@ pub(crate) struct TrackConfig {
 
 /// PUBLISH するトラックと object の設定
 pub(crate) struct SessionConfig<'a> {
+    /// インスタンス ID
+    pub(crate) instance_id: u32,
+    /// 仮想クライアント ID
+    pub(crate) vc_id: u32,
     /// Track Namespace
     pub(crate) namespace: &'a str,
     /// publish するトラック
@@ -938,6 +945,9 @@ pub(crate) async fn run(
     let mut progress_timer = tokio::time::interval(PROGRESS_INTERVAL);
     progress_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     progress_timer.tick().await;
+    let mut ake_timer = tokio::time::interval(AKE_FLUSH_INTERVAL);
+    ake_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    ake_timer.tick().await;
 
     let start = tokio::time::Instant::now();
     let establish_deadline = tokio::time::sleep(ESTABLISH_TIMEOUT);
@@ -980,6 +990,9 @@ pub(crate) async fn run(
                     token,
                 )
                 .await?;
+            }
+            _ = ake_timer.tick() => {
+                record_session_summaries(config, &subscriptions, &receive_counters);
             }
             read = peer_control.read(&mut control_buf), if !state.control_closed => {
                 let size = read.map_err(|e| ErrorMessage::new(format!("制御ストリームの読み込みに失敗しました: {e}")))?;
@@ -1348,6 +1361,7 @@ pub(crate) async fn run(
             max,
         );
     }
+    record_session_summaries(config, &subscriptions, &receive_counters);
     for publisher in publishers.iter_mut() {
         publisher.close_stream(&mut session).await;
     }
@@ -1478,6 +1492,8 @@ pub(crate) struct ReceiveCounters {
     pub(crate) bytes: Arc<AtomicU64>,
     /// payload のパターン検査に失敗した数
     pub(crate) mismatched_payloads: Arc<AtomicU64>,
+    /// AKE writer へ集計行を送るハンドル
+    ake_client: Option<crate::ake_output::AkeClient>,
 }
 
 impl ReceiveCounters {
@@ -1502,6 +1518,18 @@ impl ReceiveCounters {
             self.bytes.load(Ordering::Relaxed),
             self.mismatched_payloads.load(Ordering::Relaxed),
         )
+    }
+
+    /// AKE writer のハンドルを設定する
+    pub(crate) fn set_ake_client(&mut self, client: crate::ake_output::AkeClient) {
+        self.ake_client = Some(client);
+    }
+
+    /// セッションの購読集計を AKE writer へ送る
+    pub(crate) fn record_session_summary(&self, summary: crate::ake_output::SessionSummary) {
+        if let Some(client) = &self.ake_client {
+            client.try_send(summary);
+        }
     }
 }
 
@@ -1868,6 +1896,32 @@ fn latency_summary(subscriptions: &[SubscriptionState]) -> Option<(usize, u64, u
     let last = samples.len() - 1;
     let at = |percent: usize| samples[last * percent / 100] / 1_000;
     Some((samples.len(), at(50), at(95), at(99), samples[last] / 1_000))
+}
+
+/// 現在の購読集計を AKE writer へ送る
+fn record_session_summaries(
+    config: &SessionConfig<'_>,
+    subscriptions: &[SubscriptionState],
+    counters: &ReceiveCounters,
+) {
+    for subscription in subscriptions {
+        let (count, p50, p95, p99, max) =
+            latency_summary(std::slice::from_ref(subscription)).unwrap_or((0, 0, 0, 0, 0));
+        counters.record_session_summary(crate::ake_output::SessionSummary {
+            instance_id: config.instance_id,
+            vc_id: config.vc_id,
+            track: subscription.name.clone(),
+            received_objects: subscription.received_objects,
+            received_bytes: subscription.received_bytes,
+            payload_mismatches: subscription.mismatched_payloads,
+            latency_count: count as u64,
+            latency_p50_us: p50,
+            latency_p95_us: p95,
+            latency_p99_us: p99,
+            latency_max_us: max,
+            recorded_at: SystemTime::now(),
+        });
+    }
 }
 
 /// stream から 1 チャンク読む (キャンセル時は `Ok(None)`)
@@ -2508,6 +2562,8 @@ mod tests {
             delivery: DeliveryMode::Subgroup,
         }];
         let config = SessionConfig {
+            instance_id: 0,
+            vc_id: 0,
             namespace: "zakuro",
             tracks: &tracks,
             authority: "relay.example.com:4433",

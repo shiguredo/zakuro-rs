@@ -2174,6 +2174,7 @@ dependencies = [
 name = "zakuro-moq"
 version = "2026.0.0"
 dependencies = [
+ "ake",
  "log",
  "noargs",
  "nojson",

@@ -156,6 +156,8 @@ pub(crate) async fn run(
     loop {
         // 接続先は GOAWAY の移行で変わるため、セッション設定を接続先ごとに作り直す
         let session_config = session::SessionConfig {
+            instance_id,
+            vc_id,
             namespace: &config.namespace,
             tracks: &tracks,
             authority: &current_endpoint.authority,

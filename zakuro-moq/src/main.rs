@@ -3,6 +3,7 @@
 //! 仮想クライアントを複数起動し、MOQ relay へ QUIC 接続して複数トラックを publish する。
 //! Sora (WebRTC) 版の `zakuro` とは別バイナリで、libwebrtc に依存しない。
 
+mod ake_output;
 mod args;
 mod error;
 mod logging;
@@ -98,7 +99,14 @@ async fn async_main() -> Result<()> {
     );
     let stats_tx = stats.event_tx();
     let objects_sent = Arc::new(AtomicU64::new(0));
-    let receive_counters = moq_client::ReceiveCounters::new();
+    let mut receive_counters = moq_client::ReceiveCounters::new();
+    let ake_writer = if let Some(root) = common.ake_output_dir.as_deref() {
+        let writer = ake_output::AkeWriter::start(root)?;
+        receive_counters.set_ake_client(writer.client());
+        Some(writer)
+    } else {
+        None
+    };
     spawn_stats(
         objects_sent.clone(),
         receive_counters.clone(),
@@ -171,6 +179,14 @@ async fn async_main() -> Result<()> {
         received_bytes,
         mismatched,
     );
+    if let Some(writer) = ake_writer {
+        let started = std::time::Instant::now();
+        writer.finish()?;
+        tracing::info!(
+            "AKE writer finished: elapsed_ms={:.3}",
+            started.elapsed().as_secs_f64() * 1000.0,
+        );
+    }
     Ok(())
 }
 

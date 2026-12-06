@@ -2,6 +2,7 @@
 
 use noargs::RawArgs;
 use nojson::{JsonValueKind, RawJson, RawJsonValue};
+use std::path::PathBuf;
 
 use crate::error::{ErrorMessage, Result};
 use crate::logging::LogLevel;
@@ -130,6 +131,8 @@ pub(crate) struct CommonArgs {
     pub(crate) http_host: Option<String>,
     /// HTTP API のバインドポート
     pub(crate) http_port: Option<u16>,
+    /// AKE の出力ディレクトリ (未指定なら AKE を書かない)
+    pub(crate) ake_output_dir: Option<PathBuf>,
     /// TLS 証明書の検証をスキップする
     pub(crate) insecure: bool,
     /// ログレベル
@@ -181,7 +184,12 @@ struct JsoncConfig {
 fn is_common_key(key: &str) -> bool {
     matches!(
         key,
-        "instance-hatch-rate" | "http-host" | "http-port" | "insecure" | "log-level"
+        "instance-hatch-rate"
+            | "http-host"
+            | "http-port"
+            | "ake-output-dir"
+            | "insecure"
+            | "log-level"
     )
 }
 
@@ -365,6 +373,11 @@ fn parse_common_args(
         .take(&mut args)
         .present_and_then(|o| o.value().parse::<u16>())?;
 
+    let ake_output_dir: Option<PathBuf> = noargs::opt("ake-output-dir")
+        .doc("AKE Parquet output directory (session summaries)")
+        .take(&mut args)
+        .present_and_then(|o| Ok::<_, &str>(PathBuf::from(o.value())))?;
+
     let insecure = noargs::flag("insecure")
         .doc("Skip TLS certificate verification")
         .take(&mut args)
@@ -401,6 +414,7 @@ fn parse_common_args(
             instance_hatch_rate,
             http_host,
             http_port,
+            ake_output_dir,
             insecure,
             log_level,
         },
