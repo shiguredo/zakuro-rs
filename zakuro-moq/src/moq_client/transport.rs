@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rustls::pki_types::pem::PemObject;
+use rustls_platform_verifier::BuilderVerifierExt as _;
 
 use crate::error::{ErrorMessage, Result};
 
@@ -238,7 +239,7 @@ pub(crate) struct MoqTlsOptions {
     pub(crate) insecure: bool,
     /// 信頼する CA 証明書 (PEM) のパス (`--ca-cert`)
     ///
-    /// 未指定なら WebPKI、指定時はこの PEM だけを信頼する。
+    /// 未指定なら OS の信頼ストア、指定時はこの PEM だけを信頼する。
     pub(crate) ca_cert: Option<String>,
 }
 
@@ -782,49 +783,52 @@ async fn resolve(host: &str, port: u16) -> Result<Vec<SocketAddr>> {
 
 /// rustls のクライアント設定を構築する (ALPN は呼び出し側が設定する)
 ///
+/// `--ca-cert` が指定された場合はその PEM だけを信頼し、未指定の場合は OS の信頼ストアで
+/// 検証する。`--insecure` が指定された場合は検証しない。
+///
 /// # Errors
 ///
 /// `--ca-cert` に指定した PEM の読み込みに失敗した場合、ルート証明書が 1 件も
-/// 得られない場合、または TLS 設定の構築に失敗した場合はエラーになる。
+/// 得られない場合、OS の信頼ストアを初期化できない場合、または TLS 設定の構築に
+/// 失敗した場合はエラーになる。
 pub(crate) fn build_rustls_config(options: &MoqTlsOptions) -> Result<rustls::ClientConfig> {
+    let builder = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_protocol_versions(&[&rustls::version::TLS13])
+    .map_err(|e| ErrorMessage::new(format!("TLS バージョンの設定に失敗しました: {e}")))?;
+
     let config = if options.insecure {
         // `--insecure` 指定時の開発用経路である。検証をしない旨は呼び出し側で警告ログに出す
-        rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::aws_lc_rs::default_provider(),
-        ))
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .map_err(|e| ErrorMessage::new(format!("TLS バージョンの設定に失敗しました: {e}")))?
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(NoVerifier))
-        .with_no_client_auth()
+        builder
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(NoVerifier))
+            .with_no_client_auth()
+    } else if let Some(path) = options.ca_cert.as_deref() {
+        // `--ca-cert` は既定の信頼ストアを置き換える。指定された trust anchor だけを
+        // 使うことで、自己署名 relay の検証を環境に依存させない
+        builder
+            .with_root_certificates(build_custom_root_store(path)?)
+            .with_no_client_auth()
     } else {
-        let roots = build_root_store(options)?;
-        rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::aws_lc_rs::default_provider(),
-        ))
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .map_err(|e| ErrorMessage::new(format!("TLS バージョンの設定に失敗しました: {e}")))?
-        .with_root_certificates(roots)
-        .with_no_client_auth()
+        // 未指定時は OS の信頼ストアで検証する。Linux はシステムの CA バンドル、
+        // macOS は Keychain を使う。Sora MoQ SDK と同じ既定に揃える
+        builder
+            .with_platform_verifier()
+            .map_err(|e| ErrorMessage::new(format!("OS の信頼ストアの初期化に失敗しました: {e}")))?
+            .with_no_client_auth()
     };
     Ok(config)
 }
 
-/// 信頼するルート証明書を構築する
-///
-/// `--ca-cert` が指定された場合はその PEM だけを信頼し、未指定の場合は WebPKI の
-/// ルート証明書を使う。
+/// `--ca-cert` で指定された PEM から信頼するルート証明書を構築する
 ///
 /// # Errors
 ///
-/// `--ca-cert` の読み込み・PEM のパース・ルート証明書の追加に失敗した場合、または
-/// 証明書が 1 件も含まれていない場合はエラーになる。
-fn build_root_store(options: &MoqTlsOptions) -> Result<rustls::RootCertStore> {
+/// PEM の読み込み・パース・ルート証明書の追加に失敗した場合、または証明書が
+/// 1 件も含まれていない場合はエラーになる。
+fn build_custom_root_store(path: &str) -> Result<rustls::RootCertStore> {
     let mut roots = rustls::RootCertStore::empty();
-    let Some(path) = options.ca_cert.as_deref() else {
-        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        return Ok(roots);
-    };
 
     let pem = std::fs::read_to_string(path).map_err(|e| {
         ErrorMessage::new(format!(

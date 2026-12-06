@@ -240,7 +240,8 @@ cargo run -p zakuro-moq -- \
 
 TLS は既定で証明書を検証します。relay の CA 証明書を指定する場合は `--ca-cert <PEM>`、
 検証をスキップする場合は `--insecure` を使います。`quic` / `wt-h3` / `wt-h2` / `qmux` の
-いずれも WebPKI のルート証明書を使い、`--ca-cert` を指定するとその PEM だけを信頼します。
+いずれも OS の信頼ストア (Linux はシステムの CA バンドル、macOS は Keychain) を使い、
+`--ca-cert` を指定するとその PEM だけを信頼します。
 
 ### トランスポート (`--transport`)
 
@@ -421,7 +422,7 @@ datagram 経由でも同じように検査します。実メディアを配信�
 | `--datagram-max-size` | datagram 配送で送る object 1 個のサイズ上限 (バイト、デフォルト: 1160) |
 | `--subscribe-tracks` | 購読するトラック名のカンマ区切り。`{instance}` / `{vc}` を書くと置換し、書かなければ `<名前>-<インスタンス>-<仮想クライアント>` になる |
 | `--verify-payload` | 受信 payload が zakuro-moq の publisher のパターンと一致するかを検査する |
-| `--ca-cert` | relay の CA 証明書 (PEM)。指定すると既定の信頼ストアの代わりにこの PEM だけを信頼する |
+| `--ca-cert` | relay の CA 証明書 (PEM)。指定すると OS の信頼ストアの代わりにこの PEM だけを信頼する |
 | `--vcs` | 仮想クライアント数 (1-1000、デフォルト: 1) |
 | `--vcs-hatch-rate` | 仮想クライアントの起動レート (毎秒、デフォルト: 1.0) |
 | `--duration` | 接続維持秒数 (未指定なら無制限) |

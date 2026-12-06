@@ -9,7 +9,6 @@ mod fake_audio_capturer;
 mod fake_video_capturer;
 mod ice_server;
 mod jsonc_fmt;
-mod log_bridge;
 mod log_filter;
 mod media_observer;
 mod mp4_audio;
@@ -23,6 +22,7 @@ mod video_codec_capability;
 mod video_device_capturer;
 mod virtual_client;
 mod wav_reader;
+mod webrtc_log;
 mod y4m_reader;
 
 use std::process::ExitCode;
@@ -411,9 +411,9 @@ async fn async_main() -> Result<()> {
             early_log_config.level != log::Severity::Verbose,
         ));
         let _ = log::initialize_logging(log_config);
-        // 共有クレート (zakuro-core) は log ファサードを使うため、その出力先も同じ
+        // 共有クレート (zakuro-core) は tracing を使うため、その出力先も同じ
         // libwebrtc のログ出力へ向ける
-        log_bridge::install(log_bridge::max_level_for(early_log_config.level));
+        webrtc_log::install(webrtc_log::max_level_for(early_log_config.level));
     }
 
     let (common, instance_args_vec, config_path) = args::parse_args()?;

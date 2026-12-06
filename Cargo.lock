@@ -1894,15 +1894,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "webpki-roots"
-version = "1.0.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7265c9301c16a8711c992c2d8da90ee77ef54b1ed51482d6dfeb00dc756b1297"
-dependencies = [
- "rustls-pki-types",
-]
-
-[[package]]
 name = "winapi-util"
 version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2139,7 +2130,6 @@ dependencies = [
  "annotate-snippets",
  "aws-lc-rs",
  "insta",
- "log",
  "noargs",
  "nojson",
  "raden",
@@ -2155,6 +2145,8 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "tokio-util",
+ "tracing",
+ "tracing-subscriber",
  "zakuro-core",
 ]
 
@@ -2162,12 +2154,12 @@ dependencies = [
 name = "zakuro-core"
 version = "2026.0.0"
 dependencies = [
- "log",
  "nojson",
  "shiguredo_http11",
  "tokio",
  "tokio-stream",
  "tokio-util",
+ "tracing",
 ]
 
 [[package]]
@@ -2175,11 +2167,11 @@ name = "zakuro-moq"
 version = "2026.0.0"
 dependencies = [
  "ake",
- "log",
  "noargs",
  "nojson",
  "rcgen",
  "rustls",
+ "rustls-platform-verifier",
  "shiguredo_http2",
  "shiguredo_moqt",
  "shiguredo_qmux",
@@ -2193,7 +2185,6 @@ dependencies = [
  "tracing",
  "tracing-log",
  "tracing-subscriber",
- "webpki-roots",
  "zakuro-core",
 ]
 

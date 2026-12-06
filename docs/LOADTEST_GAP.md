@@ -238,7 +238,7 @@
 | 設定ファイル | JSONC (`--config`)。`instances` は最上位をテンプレートとして継承 |
 | 環境変数の展開 | 未対応。`${...}` を含む値を書くとエラーになる (args.rs の push_kv) |
 | 検証 / 整形 | `zakuro-moq lint` / `zakuro-moq fmt` は無い (README の JSONC 設定ファイルの節) |
-| TLS | WebPKI / `--ca-cert` / `--insecure`。クライアント証明書 (mTLS) は無い |
+| TLS | OS の信頼ストア / `--ca-cert` / `--insecure`。クライアント証明書 (mTLS) は無い |
 
 ### 共通で欠けているもの (両ツール)
 

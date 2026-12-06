@@ -9,7 +9,7 @@ use zakuro_core::stats::StatsSummary;
 
 /// 集計結果をログへ出す
 pub(crate) fn log_summary(summary: &StatsSummary) {
-    log::info!(
+    tracing::info!(
         "[summary] connections: success={} failure={} unjudged={} stalled={}",
         summary.success,
         summary.failure,
@@ -17,24 +17,24 @@ pub(crate) fn log_summary(summary: &StatsSummary) {
         summary.stalled,
     );
     match summary.success_rate() {
-        Some(rate) => log::info!(
+        Some(rate) => tracing::info!(
             "[summary] success rate: {:.4} ({} / {})",
             rate,
             summary.success,
             summary.judged(),
         ),
-        None => log::info!("[summary] success rate: - (no judged connections)"),
+        None => tracing::info!("[summary] success rate: - (no judged connections)"),
     }
     for (reason, count) in &summary.failure_reasons {
-        log::info!("[summary] failure reason: {} = {}", reason, count);
+        tracing::info!("[summary] failure reason: {} = {}", reason, count);
     }
     if summary.warmup_excluded > 0 {
-        log::info!(
+        tracing::info!(
             "[summary] excluded from the summary (warmup): {}",
             summary.warmup_excluded,
         );
     }
-    log::info!(
+    tracing::info!(
         "[summary] connect time (ms): p50={} p95={} p99={}",
         format_optional_ms(summary.connect_time_p50_ms),
         format_optional_ms(summary.connect_time_p95_ms),

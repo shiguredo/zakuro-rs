@@ -319,7 +319,6 @@ zakuro は多数の Cargo クレートに依存する。以下は `Cargo.lock` �
 | wasmtime-internal-core | 46.0.3 | Apache-2.0 WITH LLVM-exception |
 | wasmtime-internal-jit-icache-coherence | 46.0.3 | Apache-2.0 WITH LLVM-exception |
 | webpki-root-certs | 1.0.9 | CDLA-Permissive-2.0 |
-| webpki-roots | 1.0.12 | CDLA-Permissive-2.0 |
 | winapi-util | 0.1.11 | Unlicense OR MIT |
 | windows | 0.62.2 | MIT OR Apache-2.0 |
 | windows-collections | 0.3.2 | MIT OR Apache-2.0 |

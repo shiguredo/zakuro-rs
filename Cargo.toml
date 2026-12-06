@@ -13,6 +13,48 @@ homepage = "https://github.com/shiguredo/zakuro-rs"
 repository = "https://github.com/shiguredo/zakuro-rs"
 license = "Apache-2.0"
 
+# クレート間で共有する依存。バージョンと feature はここで揃える
+[workspace.dependencies]
+# Ake: ログやイベントを追記専用で保存し Parquet で出力するストレージエンジン
+# (リテンション・コンパクションあり)。canary のためバージョンを固定する
+ake = "=2026.1.0-canary.4"
+# CLI 引数パース
+noargs = "0.4"
+# JSON パース / 生成
+nojson = "0.3"
+# HTTP/1.1 サーバー
+shiguredo_http11 = "2026.6"
+# tokio Stream ラッパー (ReceiverStream, IntervalStream)
+tokio-stream = "0.1"
+# ログ出力
+tracing = "0.1"
+# ログのフォーマット / レベル制御
+tracing-subscriber = "0.3"
+# 負荷試験ツール共通の基盤 (統計 / HTTP サーバー / JSON-RPC)
+zakuro-core = { path = "zakuro-core" }
+
+# 複数キーを持つ依存はインラインテーブルではなくテーブルセクションで記述する。
+# tombi は行長超過のインラインテーブルを複数行に展開するが、複数行インラインテーブルは
+# TOML 1.1 の機能であり cargo がマニフェストを解析できない場合がある。
+
+# 非同期ランタイム
+[workspace.dependencies.tokio]
+version = "1.53"
+features = [
+  "io-util",
+  "macros",
+  "net",
+  "rt-multi-thread",
+  "signal",
+  "sync",
+  "time",
+]
+
+# tokio ユーティリティ (CancellationToken, DelayQueue)
+[workspace.dependencies.tokio-util]
+version = "0.7"
+features = ["time"]
+
 [profile.release]
 strip = true
 # 配布バイナリのサイズを抑える。libwebrtc の prebuilt macOS ライブラリが参照する

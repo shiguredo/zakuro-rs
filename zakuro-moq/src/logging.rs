@@ -1,7 +1,8 @@
 //! ログ出力の初期化
 //!
-//! ログは `tracing` を使う。共有クレート (`zakuro-core`) は `log` ファサードを使うため、
-//! `tracing-log` で `log` の記録も tracing へ取り込む。
+//! ログは `tracing` を使う。`zakuro-core` も `tracing` を使うため、その記録は同じ
+//! subscriber へ流れる。依存クレート (rustls など) の `log` 記録は `tracing-log` で
+//! 取り込む。
 
 use tracing_subscriber::filter::LevelFilter;
 
@@ -47,7 +48,7 @@ impl LogLevel {
 
 /// ログ出力を初期化する
 ///
-/// プロセスで 1 回だけ呼ぶ。`log` ファサードの記録 (zakuro-core のログ) も
+/// プロセスで 1 回だけ呼ぶ。依存クレート (rustls など) の `log` 記録も
 /// `tracing-log` 経由で同じ出力へ流す。
 pub(crate) fn init(level: LogLevel) {
     let subscriber = tracing_subscriber::fmt()

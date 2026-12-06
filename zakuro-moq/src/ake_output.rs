@@ -1,14 +1,15 @@
-//! MOQ 負荷試験の集計を AKE の Parquet ストアへ書き出す。
+//! MOQ 負荷試験の集計を Ake の Parquet ストアへ書き出す。
 //!
-//! セッション中は 1 秒ごとに集計行を writer へ送り、writer が AKE へ追記する。
-//! AKE の I/O は専用スレッドで行い、負荷中の tokio タスクを止めない。
+//! セッション中は 1 秒ごとに集計行を writer へ送り、writer が Ake へ追記する。
+//! Ake の I/O は専用スレッドで行い、負荷中の tokio タスクを止めない。
+//! writer は 10 秒分または 1024 行をまとめて書き、終了時にも必ずフラッシュする。
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write as IoWrite;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::thread::JoinHandle;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ake::action::Action;
 use ake::config::EngineConfig;
@@ -20,6 +21,14 @@ use ake::parquet::column::{Column, ColumnBatch};
 use ake::parquet::schema::{DataType, Field, Schema};
 
 use crate::error::{ErrorMessage, Result};
+
+/// Ake へまとめて書く間隔
+const AKE_BATCH_INTERVAL: Duration = Duration::from_secs(10);
+
+/// 1 回の Ake 書き込みで保持する行数の上限
+///
+/// 10 秒分を待つ間に channel が詰まり続けても、メモリ使用量を有界にする。
+const AKE_BATCH_MAX_ROWS: usize = 1024;
 
 /// セッション終了時の購読集計
 #[derive(Debug, Clone)]
@@ -50,7 +59,7 @@ pub(crate) struct SessionSummary {
     pub(crate) recorded_at: SystemTime,
 }
 
-/// AKE writer へ送るコマンド
+/// Ake writer へ送るコマンド
 enum WriterCommand {
     /// 集計行を追加する
     Row(SessionSummary),
@@ -58,7 +67,7 @@ enum WriterCommand {
     Shutdown,
 }
 
-/// セッションから AKE writer へ行を送るハンドル
+/// セッションから Ake writer へ行を送るハンドル
 #[derive(Clone)]
 pub(crate) struct AkeClient {
     sender: SyncSender<WriterCommand>,
@@ -67,16 +76,16 @@ pub(crate) struct AkeClient {
 impl AkeClient {
     /// 集計行を送る
     ///
-    /// channel が満杯ならその行を捨てる。負荷中のタスクを AKE の I/O で
+    /// channel が満杯ならその行を捨てる。負荷中のタスクを Ake の I/O で
     /// 待たせないことを優先する。
     pub(crate) fn try_send(&self, summary: SessionSummary) {
         if let Err(error) = self.sender.try_send(WriterCommand::Row(summary)) {
-            tracing::warn!("AKE writer channel is full or closed: {error}");
+            tracing::warn!("Ake writer channel is full or closed: {error}");
         }
     }
 }
 
-/// AKE ストアのルート
+/// Ake ストアのルート
 #[derive(Debug, Clone)]
 struct FileStore {
     root: PathBuf,
@@ -93,7 +102,7 @@ impl FileStore {
         while let Some(action) = engine.poll_action() {
             let event = self.execute(action);
             engine.handle_event(event).map_err(|error| {
-                ErrorMessage::new(format!("AKE の I/O イベント処理に失敗しました: {error}"))
+                ErrorMessage::new(format!("Ake の I/O イベント処理に失敗しました: {error}"))
             })?;
         }
         Ok(())
@@ -111,7 +120,7 @@ impl FileStore {
             Action::Create { path, .. } => match self.create(&path) {
                 Ok(()) => Event::IoCompleted { operation },
                 Err(error) => {
-                    tracing::warn!("AKE create failed: path={path:?} error={error}");
+                    tracing::warn!("Ake create failed: path={path:?} error={error}");
                     Event::IoFailed { operation }
                 }
             },
@@ -119,7 +128,7 @@ impl FileStore {
                 Ok(()) => Event::IoCompleted { operation },
                 Err(error) => {
                     tracing::warn!(
-                        "AKE write failed: path={path:?} bytes={} error={error}",
+                        "Ake write failed: path={path:?} bytes={} error={error}",
                         bytes.len()
                     );
                     Event::IoFailed { operation }
@@ -132,14 +141,14 @@ impl FileStore {
             Action::Rename { from, to, .. } => match self.rename(&from, &to) {
                 Ok(()) => Event::IoCompleted { operation },
                 Err(error) => {
-                    tracing::warn!("AKE rename failed: from={from:?} to={to:?} error={error}");
+                    tracing::warn!("Ake rename failed: from={from:?} to={to:?} error={error}");
                     Event::IoFailed { operation }
                 }
             },
             Action::Read { path, .. } => match fs::read(self.resolve(&path)) {
                 Ok(bytes) => Event::ReadCompleted { operation, bytes },
                 Err(error) => {
-                    tracing::warn!("AKE read failed: path={path:?} error={error}");
+                    tracing::warn!("Ake read failed: path={path:?} error={error}");
                     Event::IoFailed { operation }
                 }
             },
@@ -148,7 +157,7 @@ impl FileStore {
                     Ok(()) => {}
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                     Err(error) => {
-                        tracing::warn!("AKE delete failed: path={path:?} error={error}");
+                        tracing::warn!("Ake delete failed: path={path:?} error={error}");
                         return Event::IoFailed { operation };
                     }
                 }
@@ -159,7 +168,7 @@ impl FileStore {
                     Ok(()) => {}
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                     Err(error) => {
-                        tracing::warn!("AKE delete directory failed: path={path:?} error={error}");
+                        tracing::warn!("Ake delete directory failed: path={path:?} error={error}");
                         return Event::IoFailed { operation };
                     }
                 }
@@ -184,7 +193,7 @@ impl FileStore {
             Ok(read_dir) => read_dir,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
             Err(error) => {
-                tracing::warn!("AKE list failed: dir={dir:?} error={error}");
+                tracing::warn!("Ake list failed: dir={dir:?} error={error}");
                 return;
             }
         };
@@ -192,14 +201,14 @@ impl FileStore {
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(error) => {
-                    tracing::warn!("AKE list entry failed: error={error}");
+                    tracing::warn!("Ake list entry failed: error={error}");
                     continue;
                 }
             };
             let metadata = match entry.metadata() {
                 Ok(metadata) => metadata,
                 Err(error) => {
-                    tracing::warn!("AKE list metadata failed: error={error}");
+                    tracing::warn!("Ake list metadata failed: error={error}");
                     continue;
                 }
             };
@@ -250,7 +259,7 @@ impl FileStore {
     }
 }
 
-/// AKE のテーブルスキーマ
+/// Ake のテーブルスキーマ
 fn schema() -> Result<Schema> {
     let fields = vec![
         Field::new("instance_id", DataType::Int32),
@@ -267,7 +276,7 @@ fn schema() -> Result<Schema> {
         Field::new("recorded_at", DataType::Timestamp),
     ];
     Schema::new(fields).map_err(|error| {
-        ErrorMessage::new(format!("AKE のスキーマ作成に失敗しました: {error}")).into()
+        ErrorMessage::new(format!("Ake のスキーマ作成に失敗しました: {error}")).into()
     })
 }
 
@@ -313,17 +322,17 @@ fn batch(summaries: &[SessionSummary]) -> Result<ColumnBatch> {
         Column::int64(latency_max),
         Column::timestamp(recorded_at),
     ])
-    .map_err(|error| ErrorMessage::new(format!("AKE のカラム作成に失敗しました: {error}")).into())
+    .map_err(|error| ErrorMessage::new(format!("Ake のカラム作成に失敗しました: {error}")).into())
 }
 
-/// AKE writer のライフサイクル
+/// Ake writer のライフサイクル
 pub(crate) struct AkeWriter {
     sender: Option<SyncSender<WriterCommand>>,
     join: Option<JoinHandle<Result<()>>>,
 }
 
 impl AkeWriter {
-    /// writer スレッドを起動し、AKE エンジンの初期化完了を待つ
+    /// writer スレッドを起動し、Ake エンジンの初期化完了を待つ
     pub(crate) fn start(root: &Path) -> Result<Self> {
         let root = root.to_path_buf();
         let (sender, receiver) = mpsc::sync_channel::<WriterCommand>(4096);
@@ -332,7 +341,7 @@ impl AkeWriter {
             .name("zakuro-moq-ake".to_string())
             .spawn(move || writer_loop(root, receiver, ready_tx))
             .map_err(|error| {
-                ErrorMessage::new(format!("AKE writer スレッドを起動できません: {error}"))
+                ErrorMessage::new(format!("Ake writer スレッドを起動できません: {error}"))
             })?;
         match ready_rx.recv() {
             Ok(Ok(())) => Ok(Self {
@@ -345,7 +354,7 @@ impl AkeWriter {
             }
             Err(_) => {
                 let _ = join.join();
-                Err(ErrorMessage::new("AKE writer の初期化結果を受信できませんでした").into())
+                Err(ErrorMessage::new("Ake writer の初期化結果を受信できませんでした").into())
             }
         }
     }
@@ -369,7 +378,7 @@ impl AkeWriter {
         if let Some(join) = self.join.take() {
             match join.join() {
                 Ok(result) => result,
-                Err(_) => Err(ErrorMessage::new("AKE writer スレッドが panic しました").into()),
+                Err(_) => Err(ErrorMessage::new("Ake writer スレッドが panic しました").into()),
             }
         } else {
             Ok(())
@@ -394,12 +403,15 @@ fn writer_loop(
         }
     };
     let mut rows = Vec::new();
+    let mut last_flush = Instant::now();
     loop {
-        match receiver.recv_timeout(Duration::from_millis(200)) {
+        let remaining = AKE_BATCH_INTERVAL.saturating_sub(last_flush.elapsed());
+        match receiver.recv_timeout(remaining) {
             Ok(WriterCommand::Row(row)) => {
                 rows.push(row);
-                if rows.len() >= 64 {
+                if rows.len() >= AKE_BATCH_MAX_ROWS || last_flush.elapsed() >= AKE_BATCH_INTERVAL {
                     flush_rows(&mut engine, &store, table, &mut rows)?;
+                    last_flush = Instant::now();
                 }
             }
             Ok(WriterCommand::Shutdown) => {
@@ -408,6 +420,7 @@ fn writer_loop(
             }
             Err(RecvTimeoutError::Timeout) => {
                 flush_rows(&mut engine, &store, table, &mut rows)?;
+                last_flush = Instant::now();
             }
             Err(RecvTimeoutError::Disconnected) => {
                 flush_rows(&mut engine, &store, table, &mut rows)?;
@@ -418,10 +431,10 @@ fn writer_loop(
     Ok(())
 }
 
-/// AKE エンジンを起動してテーブルを作る
+/// Ake エンジンを起動してテーブルを作る
 fn init_engine(root: &Path) -> Result<(Engine, FileStore, TableId)> {
     fs::create_dir_all(root).map_err(|error| {
-        ErrorMessage::new(format!("AKE の出力ディレクトリを作成できません: {error}"))
+        ErrorMessage::new(format!("Ake の出力ディレクトリを作成できません: {error}"))
     })?;
     let store = FileStore::new(root.to_path_buf());
     let mut engine_config = EngineConfig::new();
@@ -430,7 +443,7 @@ fn init_engine(root: &Path) -> Result<(Engine, FileStore, TableId)> {
         .map(|elapsed| elapsed.as_millis() as u64)
         .unwrap_or_default();
     let mut engine = Engine::new(engine_config)
-        .map_err(|error| ErrorMessage::new(format!("AKE エンジンを起動できません: {error}")))?;
+        .map_err(|error| ErrorMessage::new(format!("Ake エンジンを起動できません: {error}")))?;
     store.run(&mut engine)?;
     let mut ready = false;
     while let Some(notification) = engine.poll_notification() {
@@ -438,22 +451,22 @@ fn init_engine(root: &Path) -> Result<(Engine, FileStore, TableId)> {
             Notification::Ready { .. } => ready = true,
             Notification::RecoveryFailed { reason } => {
                 return Err(
-                    ErrorMessage::new(format!("AKE ストアを復旧できません: {reason}")).into(),
+                    ErrorMessage::new(format!("Ake ストアを復旧できません: {reason}")).into(),
                 );
             }
             _ => {}
         }
     }
     if !ready {
-        return Err(ErrorMessage::new("AKE エンジンが Ready になりませんでした").into());
+        return Err(ErrorMessage::new("Ake エンジンが Ready になりませんでした").into());
     }
     let table: TableId = engine
         .create_table("moq_session", schema()?)
-        .map_err(|error| ErrorMessage::new(format!("AKE テーブルを作成できません: {error}")))?;
+        .map_err(|error| ErrorMessage::new(format!("Ake テーブルを作成できません: {error}")))?;
     Ok((engine, store, table))
 }
 
-/// 溜めた行を AKE へ追加してコミットする
+/// 溜めた行を Ake へ追加してコミットする
 fn flush_rows(
     engine: &mut Engine,
     store: &FileStore,
@@ -467,13 +480,13 @@ fn flush_rows(
     let batch = batch(rows)?;
     engine
         .append(table, &batch, 0)
-        .map_err(|error| ErrorMessage::new(format!("AKE に行を追加できません: {error}")))?;
+        .map_err(|error| ErrorMessage::new(format!("Ake に行を追加できません: {error}")))?;
     engine
         .commit()
-        .map_err(|error| ErrorMessage::new(format!("AKE をコミットできません: {error}")))?;
+        .map_err(|error| ErrorMessage::new(format!("Ake をコミットできません: {error}")))?;
     store.run(engine)?;
     rows.clear();
-    tracing::debug!("AKE wrote session-summaries={count}");
+    tracing::debug!("Ake wrote session-summaries={count}");
     Ok(())
 }
 

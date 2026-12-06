@@ -131,7 +131,7 @@ pub(crate) struct CommonArgs {
     pub(crate) http_host: Option<String>,
     /// HTTP API のバインドポート
     pub(crate) http_port: Option<u16>,
-    /// AKE の出力ディレクトリ (未指定なら AKE を書かない)
+    /// Ake の出力ディレクトリ (未指定なら Ake を書かない)
     pub(crate) ake_output_dir: Option<PathBuf>,
     /// TLS 証明書の検証をスキップする
     pub(crate) insecure: bool,
@@ -374,7 +374,7 @@ fn parse_common_args(
         .present_and_then(|o| o.value().parse::<u16>())?;
 
     let ake_output_dir: Option<PathBuf> = noargs::opt("ake-output-dir")
-        .doc("AKE Parquet output directory (session summaries)")
+        .doc("Ake Parquet output directory (session summaries)")
         .take(&mut args)
         .present_and_then(|o| Ok::<_, &str>(PathBuf::from(o.value())))?;
 
@@ -477,7 +477,7 @@ fn parse_instance_args(
         .is_present();
 
     let ca_cert: Option<String> = noargs::opt("ca-cert")
-        .doc("CA certificate (PEM) of the relay (default: WebPKI root store)")
+        .doc("CA certificate (PEM) of the relay (default: OS trust store)")
         .take(&mut args)
         .present_and_then(|o| Ok::<_, &str>(o.value().to_string()))?;
 

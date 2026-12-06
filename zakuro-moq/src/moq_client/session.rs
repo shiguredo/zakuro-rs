@@ -101,8 +101,8 @@ const LATENCY_TIMESTAMP_LEN: usize = 8;
 /// subscription ごとに保持する遅延サンプルの上限
 const MAX_LATENCY_SAMPLES: usize = 200_000;
 
-/// セッション中の AKE 集計書き込み間隔
-const AKE_FLUSH_INTERVAL: Duration = Duration::from_secs(1);
+/// セッション中の Ake 集計書き込み間隔
+const SESSION_SUMMARY_FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 
 /// LOC の Timestamp に使うタイムスケール (1 秒 = 1,000,000)
 const LOC_TIMESCALE: u64 = 1_000_000;
@@ -945,7 +945,7 @@ pub(crate) async fn run(
     let mut progress_timer = tokio::time::interval(PROGRESS_INTERVAL);
     progress_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     progress_timer.tick().await;
-    let mut ake_timer = tokio::time::interval(AKE_FLUSH_INTERVAL);
+    let mut ake_timer = tokio::time::interval(SESSION_SUMMARY_FLUSH_INTERVAL);
     ake_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     ake_timer.tick().await;
 
@@ -1492,7 +1492,7 @@ pub(crate) struct ReceiveCounters {
     pub(crate) bytes: Arc<AtomicU64>,
     /// payload のパターン検査に失敗した数
     pub(crate) mismatched_payloads: Arc<AtomicU64>,
-    /// AKE writer へ集計行を送るハンドル
+    /// Ake writer へ集計行を送るハンドル
     ake_client: Option<crate::ake_output::AkeClient>,
 }
 
@@ -1520,12 +1520,12 @@ impl ReceiveCounters {
         )
     }
 
-    /// AKE writer のハンドルを設定する
+    /// Ake writer のハンドルを設定する
     pub(crate) fn set_ake_client(&mut self, client: crate::ake_output::AkeClient) {
         self.ake_client = Some(client);
     }
 
-    /// セッションの購読集計を AKE writer へ送る
+    /// セッションの購読集計を Ake writer へ送る
     pub(crate) fn record_session_summary(&self, summary: crate::ake_output::SessionSummary) {
         if let Some(client) = &self.ake_client {
             client.try_send(summary);
@@ -1898,7 +1898,7 @@ fn latency_summary(subscriptions: &[SubscriptionState]) -> Option<(usize, u64, u
     Some((samples.len(), at(50), at(95), at(99), samples[last] / 1_000))
 }
 
-/// 現在の購読集計を AKE writer へ送る
+/// 現在の購読集計を Ake writer へ送る
 fn record_session_summaries(
     config: &SessionConfig<'_>,
     subscriptions: &[SubscriptionState],

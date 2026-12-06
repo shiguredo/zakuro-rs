@@ -106,14 +106,14 @@ impl StatsSnapshot {
     fn apply(&mut self, event: StatsEvent) {
         match event {
             StatsEvent::Connected { instance_id, vc_id } => {
-                log::info!("[i{}/vc-{}][stats] connected", instance_id, vc_id);
+                tracing::info!("[i{}/vc-{}][stats] connected", instance_id, vc_id);
                 self.connected += 1;
                 if self.retrying > 0 {
                     self.retrying -= 1;
                 }
             }
             StatsEvent::Disconnected { instance_id, vc_id } => {
-                log::info!("[i{}/vc-{}][stats] disconnected", instance_id, vc_id);
+                tracing::info!("[i{}/vc-{}][stats] disconnected", instance_id, vc_id);
                 if self.connected > 0 {
                     self.connected -= 1;
                 }
@@ -123,7 +123,7 @@ impl StatsSnapshot {
                 vc_id,
                 retry_count,
             } => {
-                log::warn!(
+                tracing::warn!(
                     "[i{}/vc-{}][stats] retrying ({})",
                     instance_id,
                     vc_id,
@@ -132,7 +132,7 @@ impl StatsSnapshot {
                 self.retrying += 1;
             }
             StatsEvent::Stopped { instance_id, vc_id } => {
-                log::info!("[i{}/vc-{}][stats] stopped", instance_id, vc_id);
+                tracing::info!("[i{}/vc-{}][stats] stopped", instance_id, vc_id);
                 self.stopped += 1;
                 if self.retrying > 0 {
                     self.retrying -= 1;
@@ -376,7 +376,7 @@ impl StatsCollector {
         match aggregator.await {
             Ok(summary) => summary,
             Err(e) => {
-                log::warn!("[stats] aggregator task failed: {}", e);
+                tracing::warn!("[stats] aggregator task failed: {}", e);
                 StatsSummary::default()
             }
         }
@@ -424,7 +424,7 @@ impl StatsCollector {
                 _ = token.cancelled() => break,
                 _ = ticks.next() => {
                     let snap = snapshot_rx.borrow().clone();
-                    log::info!(
+                    tracing::info!(
                         "[stats] instances={} total={} connected={} retrying={} stopped={} \
                          success={} failure={} unjudged={} stalled={}",
                         snap.instances,

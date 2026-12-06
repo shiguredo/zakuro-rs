@@ -81,7 +81,7 @@ impl HttpServer {
     pub async fn bind(host: &str, port: u16, token: CancellationToken) -> std::io::Result<Self> {
         let addr = format!("{host}:{port}");
         let listener = TcpListener::bind(&addr).await?;
-        log::info!("HTTP server listening on {}", addr);
+        tracing::info!("HTTP server listening on {}", addr);
         Ok(Self { listener, token })
     }
 
@@ -91,7 +91,7 @@ impl HttpServer {
             tokio::select! {
                 biased;
                 _ = self.token.cancelled() => {
-                    log::info!("HTTP server shutting down");
+                    tracing::info!("HTTP server shutting down");
                     break;
                 }
                 result = self.listener.accept() => {
@@ -101,12 +101,12 @@ impl HttpServer {
                             let token = self.token.clone();
                             tokio::spawn(async move {
                                 if let Err(e) = handle_connection(stream, &handler, token).await {
-                                    log::warn!("HTTP connection error from {}: {}", addr, e);
+                                    tracing::warn!("HTTP connection error from {}: {}", addr, e);
                                 }
                             });
                         }
                         Err(e) => {
-                            log::warn!("HTTP accept error: {}", e);
+                            tracing::warn!("HTTP accept error: {}", e);
                         }
                     }
                 }

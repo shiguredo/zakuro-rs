@@ -15,24 +15,21 @@ name = "zakuro"
 path = "src/main.rs"
 
 [dependencies]
-# Sans I/O 追記専用ストレージエンジン (統計記録を Parquet ファイルとして出力する)
-# canary は仕様が変わる可能性が高いため、バージョンを固定する
-ake = "=2026.1.0-canary.4"
+# 統計記録を Parquet ファイルとして出力する
+ake = { workspace = true }
 # CLI 診断メッセージのソース注釈表示
 annotate-snippets = "0.12"
 # 暗号ライブラリ (乱数生成に利用)
 aws-lc-rs = "1.18"
 
-# 共有クレート (zakuro-core) のログファサードの受け口
-log = "0.4"
 # CLI 引数パース
-noargs = "0.4"
+noargs = { workspace = true }
 # JSON パース / 生成
-nojson = "0.3"
+nojson = { workspace = true }
 # 2D ベクターグラフィックス (フェイク映像生成)
 raden = "2026.2"
 # HTTP/1.1 サーバー
-shiguredo_http11 = "2026.6"
+shiguredo_http11 = { workspace = true }
 # MP4 コンテナからの音声トラックの demux に利用 (映像は sora_sdk 経由。
 # sora_sdk と同じ shiguredo_mp4 バージョンに解決される)
 shiguredo_mp4 = "2026.5"
@@ -47,11 +44,15 @@ shiguredo_webrtc = "0.155"
 # Sora への接続と接続状態の通知に使う Sora Rust SDK
 sora_sdk = "2026.3"
 # tokio Stream ラッパー (ReceiverStream, IntervalStream)
-tokio-stream = "0.1"
+tokio-stream = { workspace = true }
 # tokio ユーティリティ (CancellationToken, DelayQueue)
-tokio-util = { version = "0.7", features = ["time"] }
+tokio-util = { workspace = true }
+# ログ出力 (tracing のイベントを libwebrtc のログ出力へ転送する)
+tracing = { workspace = true }
+# tracing の subscriber とカスタム Layer
+tracing-subscriber = { workspace = true }
 # 負荷試験ツールで共有する基盤 (統計 / HTTP サーバー / JSON-RPC)
-zakuro-core = { path = "../zakuro-core" }
+zakuro-core = { workspace = true }
 
 # 複数キーを持つ依存はインラインテーブルではなくテーブルセクションで記述する。
 # tombi は行長超過のインラインテーブルを複数行に展開するが、複数行インラインテーブルは
@@ -59,16 +60,7 @@ zakuro-core = { path = "../zakuro-core" }
 
 # 非同期ランタイム
 [dependencies.tokio]
-version = "1.53"
-features = [
-  "io-util",
-  "macros",
-  "net",
-  "rt-multi-thread",
-  "signal",
-  "sync",
-  "time",
-]
+workspace = true
 
 [dev-dependencies]
 # スナップショットテスト (フォーマッタ出力の golden master)

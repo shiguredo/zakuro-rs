@@ -97,7 +97,7 @@ DATAGRAM と違い経路損失では失われない。
 
 ### 1.8 TLS
 
-`--ca-cert` / `--insecure` の扱いは QMux と同じである。WebPKI のルート証明書を使い、
+`--ca-cert` / `--insecure` の扱いは QMux と同じである。OS の信頼ストアを使い、
 `--ca-cert` を指定した場合はその PEM だけを信頼する。TLS 1.3 のみを使う。
 
 ### 1.9 keep-alive

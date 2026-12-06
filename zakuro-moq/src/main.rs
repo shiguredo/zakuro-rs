@@ -183,7 +183,7 @@ async fn async_main() -> Result<()> {
         let started = std::time::Instant::now();
         writer.finish()?;
         tracing::info!(
-            "AKE writer finished: elapsed_ms={:.3}",
+            "Ake writer finished: elapsed_ms={:.3}",
             started.elapsed().as_secs_f64() * 1000.0,
         );
     }
