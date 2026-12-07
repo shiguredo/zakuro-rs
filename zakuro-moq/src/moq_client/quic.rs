@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use tobi_quic::core::connection::ConnectionConfig;
 use tobi_quic::core::transport_params::TransportParams;
-use tobi_quic::{Client, ClientTlsConfig, Connection, DatagramConfig, IoConfig};
+use tobi_quic::{Client, ClientTlsConfig, Connection, DatagramConfig, IoConfig, UdpBatchConfig};
 
 use crate::error::{ErrorMessage, Result};
 
@@ -40,6 +40,12 @@ const INITIAL_MAX_STREAMS_BIDI: u64 = 1_000;
 const KEEP_ALIVE_INTERVAL: tobi_quic::core::time::Duration =
     tobi_quic::core::time::Duration::from_secs(5);
 
+/// UDP バッチ I/O の最大データグラム数
+const UDP_BATCH_MAX_DATAGRAMS: usize = 64;
+
+/// UDP GSO で 1 回にまとめる最大バイト数
+const UDP_BATCH_MAX_GSO_BYTES: usize = 16 * 1024;
+
 /// アドレスファミリに合わせたローカルバインドアドレスを返す
 ///
 /// 1 つの UDP ソケットは別のアドレスファミリ宛に送信できないため、接続先の
@@ -65,7 +71,22 @@ pub(crate) fn build_client(tls: &Arc<rustls::ClientConfig>, is_ipv6: bool) -> Re
     let mut config = tls.as_ref().clone();
     config.alpn_protocols = vec![ALPN.to_vec()];
     let tls = ClientTlsConfig::new(Arc::new(config));
-    let io = IoConfig::new(local_bind_addr(is_ipv6));
+    let mut io = IoConfig::new(local_bind_addr(is_ipv6));
+    // 負荷試験で UDP のシステムコールと GSO / GRO の効果を測るための opt-in。
+    // 既定では tobi-quic の既定どおり無効のままにする。
+    if std::env::var_os("ZAKURO_MOQ_UDP_BATCH").is_some() {
+        io = io.with_udp_batch(UdpBatchConfig {
+            syscalls: true,
+            offload: true,
+            max_datagrams: UDP_BATCH_MAX_DATAGRAMS,
+            max_gso_bytes: UDP_BATCH_MAX_GSO_BYTES,
+        });
+        tracing::info!(
+            "UDP batch enabled: syscalls=true offload=true max_datagrams={} max_gso_bytes={}",
+            UDP_BATCH_MAX_DATAGRAMS,
+            UDP_BATCH_MAX_GSO_BYTES,
+        );
+    }
     Client::builder()
         .with_tls(tls)
         .with_io(io)
