@@ -101,9 +101,6 @@ const LATENCY_TIMESTAMP_LEN: usize = 8;
 /// subscription ごとに保持する遅延サンプルの上限
 const MAX_LATENCY_SAMPLES: usize = 200_000;
 
-/// セッション中の Ake 集計書き込み間隔
-const SESSION_SUMMARY_FLUSH_INTERVAL: Duration = Duration::from_secs(1);
-
 /// LOC の Timestamp に使うタイムスケール (1 秒 = 1,000,000)
 const LOC_TIMESCALE: u64 = 1_000_000;
 
@@ -147,6 +144,8 @@ pub(crate) struct SessionConfig<'a> {
     /// false のときは従来どおり peer がセッションを閉じるまで publish を続け、
     /// その後の再接続判断は呼び出し側のリトライ経路に任せる。
     pub(crate) migrate_on_goaway: bool,
+    /// Ake のセッション集計書き込み間隔
+    pub(crate) ake_interval: Duration,
 }
 
 /// MOQT セッションが終了した理由
@@ -945,7 +944,7 @@ pub(crate) async fn run(
     let mut progress_timer = tokio::time::interval(PROGRESS_INTERVAL);
     progress_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     progress_timer.tick().await;
-    let mut ake_timer = tokio::time::interval(SESSION_SUMMARY_FLUSH_INTERVAL);
+    let mut ake_timer = tokio::time::interval(config.ake_interval);
     ake_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     ake_timer.tick().await;
 
@@ -2573,6 +2572,7 @@ mod tests {
             subscribe_tracks: &[],
             verify_payload: false,
             migrate_on_goaway: false,
+            ake_interval: Duration::from_secs(10),
         };
         let options = build_setup_options(&config, Transport::Quic);
         assert_eq!(options.path(), Some(b"/".as_slice()), "PATH が載っていない");

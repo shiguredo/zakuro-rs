@@ -69,6 +69,12 @@ const HATCH_RATE_RANGE: std::ops::RangeInclusive<f64> = 1e-6..=1e6;
 /// を上限にする。
 const MAX_DURATION_SECONDS: f64 = 1e9;
 
+/// Ake のセッション集計書き込み間隔の既定値 (秒)
+const DEFAULT_AKE_INTERVAL: f64 = 10.0;
+
+/// Ake のセッション集計書き込み間隔の許容範囲 (秒)
+const AKE_INTERVAL_RANGE: std::ops::RangeInclusive<f64> = 0.1..=86400.0;
+
 /// object の配送方式 (draft-ietf-moq-transport-23 §2.1.1 (Object Fields))
 ///
 /// Delivery Mode は Original Publisher が object ごとに決める値であり、購読側とは
@@ -133,6 +139,8 @@ pub(crate) struct CommonArgs {
     pub(crate) http_port: Option<u16>,
     /// Ake の出力ディレクトリ (未指定なら Ake を書かない)
     pub(crate) ake_output_dir: Option<PathBuf>,
+    /// Ake のセッション集計書き込み間隔 (秒)
+    pub(crate) ake_interval: f64,
     /// TLS 証明書の検証をスキップする
     pub(crate) insecure: bool,
     /// ログレベル
@@ -188,6 +196,7 @@ fn is_common_key(key: &str) -> bool {
             | "http-host"
             | "http-port"
             | "ake-output-dir"
+            | "ake-interval"
             | "insecure"
             | "log-level"
     )
@@ -378,6 +387,21 @@ fn parse_common_args(
         .take(&mut args)
         .present_and_then(|o| Ok::<_, &str>(PathBuf::from(o.value())))?;
 
+    let ake_interval: f64 = noargs::opt("ake-interval")
+        .doc("Ake session summary write interval (seconds, default: 10.0)")
+        .take(&mut args)
+        .present_and_then(|o| {
+            let value: f64 = o
+                .value()
+                .parse()
+                .map_err(|_| "ake-interval は 0.1 から 86400 の範囲で指定してください")?;
+            if !AKE_INTERVAL_RANGE.contains(&value) {
+                return Err("ake-interval は 0.1 から 86400 の範囲で指定してください");
+            }
+            Ok(value)
+        })?
+        .unwrap_or(DEFAULT_AKE_INTERVAL);
+
     let insecure = noargs::flag("insecure")
         .doc("Skip TLS certificate verification")
         .take(&mut args)
@@ -415,6 +439,7 @@ fn parse_common_args(
             http_host,
             http_port,
             ake_output_dir,
+            ake_interval,
             insecure,
             log_level,
         },
@@ -1080,6 +1105,63 @@ fn push_kv(key: &str, value: RawJsonValue<'_, '_>, argv: &mut Vec<String>) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `--ake-interval` の既定値が 10 秒であること
+    #[test]
+    fn ake_interval_defaults_to_ten_seconds() {
+        let (common, _help) = parse_common_args("zakuro-moq", Vec::new(), &mut Vec::new())
+            .expect("解釈に成功すること");
+        assert_eq!(common.ake_interval, DEFAULT_AKE_INTERVAL);
+    }
+
+    /// `--ake-interval` の境界値を受け入れること
+    #[test]
+    fn ake_interval_accepts_boundary_values() {
+        for value in ["0.1", "10", "86400"] {
+            let argv = vec![format!("--ake-interval={value}")];
+            let (common, _help) =
+                parse_common_args("zakuro-moq", argv, &mut Vec::new()).expect("解釈に成功すること");
+            assert_eq!(
+                common.ake_interval,
+                value.parse::<f64>().expect("数値として解釈できること")
+            );
+        }
+    }
+
+    /// `--ake-interval` の範囲外の値を拒否すること
+    #[test]
+    fn ake_interval_rejects_out_of_range_values() {
+        for value in ["0", "0.09", "86400.1", "NaN", "inf"] {
+            let argv = vec![format!("--ake-interval={value}")];
+            let result = parse_common_args("zakuro-moq", argv, &mut Vec::new());
+            assert!(
+                result.is_err(),
+                "--ake-interval={value} を許容してはならない"
+            );
+        }
+    }
+
+    /// JSONC の ake-interval が共通引数として展開されること
+    #[test]
+    fn jsonc_ake_interval_is_common() {
+        let content = r#"{
+            "url": "moqt://relay.example.com:4433",
+            "ake-interval": 20
+        }"#;
+        let config = parse_jsonc_config(content).expect("パースに成功すること");
+        let pos = config
+            .common_argv
+            .iter()
+            .position(|s| s == "--ake-interval")
+            .expect("--ake-interval があること");
+        assert_eq!(config.common_argv[pos + 1], "20");
+        assert!(
+            !config.instance_argvs[0]
+                .iter()
+                .any(|s| s == "--ake-interval"),
+            "ake-interval はインスタンス引数に含めないこと"
+        );
+    }
 
     /// `名前:レート:サイズ` を解釈できること
     #[test]

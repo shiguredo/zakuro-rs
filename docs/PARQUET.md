@@ -71,7 +71,8 @@ zakuro-rs は WebRTC の統計情報を、[ake](https://crates.io/crates/ake) (S
 
 `zakuro_scenario` は Sora 版 (`zakuro`) だけが書き、`sora_*` 列には Sora への接続設定が入ります
 (接続しないインスタンスでは `sora_signaling_urls` が空配列になります)。
-MOQ 版 (`zakuro-moq`) は Parquet 出力を持ちません。
+MOQ 版 (`zakuro-moq`) は WebRTC の統計を書かず、`--ake-output-dir` を指定した場合だけ
+`moq_session` テーブルへセッション集計を書き出します。
 
 ## connection_lifecycle の列
 

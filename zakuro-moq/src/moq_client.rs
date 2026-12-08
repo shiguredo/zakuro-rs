@@ -108,6 +108,8 @@ pub(crate) struct MoqClientConfig {
     /// false のときは従来どおり peer がセッションを閉じるまで publish を続け、
     /// その後は接続失敗と同じリトライ経路で処理する。
     pub(crate) reconnect_on_goaway: bool,
+    /// Ake のセッション集計書き込み間隔
+    pub(crate) ake_interval: Duration,
 }
 
 /// 仮想クライアント 1 本を実行する
@@ -167,6 +169,7 @@ pub(crate) async fn run(
             subscribe_tracks: &subscribe_tracks,
             verify_payload: config.verify_payload,
             migrate_on_goaway: config.reconnect_on_goaway,
+            ake_interval: config.ake_interval,
         };
         let connection_token = token.child_token();
 

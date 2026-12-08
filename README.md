@@ -20,12 +20,12 @@ Please read <https://github.com/shiguredo/oss/blob/master/README.en.md> before u
 | バイナリ | ディレクトリ | 対象 | 主な依存 |
 |---|---|---|---|
 | `zakuro` | `zakuro/` | Sora WebRTC SFU | libwebrtc (Sora Rust SDK)・ake |
-| `zakuro-moq` | `zakuro-moq/` | Sora MoQ (Media over QUIC 実装) のリレー | tobi-quic、tobi-webtransport、moqt-rs (`shiguredo_moqt`) |
+| `zakuro-moq` | `zakuro-moq/` | Sora MoQ (Media over QUIC 実装) のリレー | tobi-quic、tobi-webtransport、moqt-rs (`shiguredo_moqt`)、Ake |
 
 両者で共有する基盤 (統計・HTTP サーバー・JSON-RPC) は `zakuro-core/` に置いています。
 
 `zakuro` は仮想クライアントを複数起動し、フェイク映像・実デバイス映像・ Y4M・ MP4 パススルー・ WAV 音声を使って Sora へ接続できます。HTTP ヘルスチェック・ JSON-RPC・ Parquet 統計出力も提供します。
-`zakuro-moq` は仮想クライアントごとに QUIC 接続を 1 本確立し、複数のトラックへ MOQT で object を送り続けます。libwebrtc も Parquet 出力も使いません。
+`zakuro-moq` は仮想クライアントごとに QUIC 接続を 1 本確立し、複数のトラックへ MOQT で object を送り続けます。libwebrtc は使いません（統計出力は Ake の Parquet ストアに対応）。
 
 C++ 版との対応表・実装状況は `docs/ZAKURO.md`、Parquet ストアのスキーマは `docs/PARQUET.md` を参照してください。
 
@@ -411,6 +411,13 @@ cargo run -p zakuro-moq -- --url moqt://relay.example.com:4433 --namespace zakur
 datagram 経由でも同じように検査します。実メディアを配信する relay へ接続する場合は
 誤検知になるため既定では無効です。
 
+### Ake 出力 (`--ake-output-dir` / `--ake-interval`)
+
+`--ake-output-dir <DIR>` を指定すると、セッションの購読集計を Ake の Parquet ストアへ
+書き出します。`--ake-interval <SEC>` で集計の書き込み間隔を指定できます
+(デフォルト: 10.0 秒、0.1 から 86400 の範囲)。購読していないセッションでは行は
+書き出されません。
+
 ### 主なオプション (`zakuro-moq`)
 
 | オプション | 説明 |
@@ -431,6 +438,8 @@ datagram 経由でも同じように検査します。実メディアを配信�
 | `--reconnect-on-goaway` | GOAWAY 受信時に New Session URI へ再接続する (true/false、デフォルト: true) |
 | `--insecure` | TLS 証明書の検証をスキップ |
 | `--log-level` | ログレベル (`verbose` / `info` / `warning` / `error` / `none`、デフォルト: `info`) |
+| `--ake-output-dir` | Ake の Parquet 出力ディレクトリ (セッション集計) |
+| `--ake-interval` | Ake へのセッション集計書き込み間隔 (秒、デフォルト: 10.0) |
 | `--http-host` / `--http-port` | HTTP API (`GET /.ok` / `POST /rpc`) を有効化 |
 | `--config` | JSONC 設定ファイル |
 | `--instance-hatch-rate` | インスタンスの起動レート (毎秒、デフォルト: 1.0) |
@@ -440,6 +449,8 @@ datagram 経由でも同じように検査します。実メディアを配信�
 ```jsonc
 {
   "instance-hatch-rate": 1.0,
+  "ake-output-dir": "zakuro-ake",
+  "ake-interval": 10.0,
   "url": "moqt://relay.example.com:4433",
   "transport": "quic",
   "namespace": "zakuro",

@@ -101,6 +101,11 @@ async fn async_main() -> Result<()> {
     let objects_sent = Arc::new(AtomicU64::new(0));
     let mut receive_counters = moq_client::ReceiveCounters::new();
     let ake_writer = if let Some(root) = common.ake_output_dir.as_deref() {
+        tracing::info!(
+            "Ake output: dir={:?} interval={}s",
+            root,
+            common.ake_interval,
+        );
         let writer = ake_output::AkeWriter::start(root)?;
         receive_counters.set_ake_client(writer.client());
         Some(writer)
@@ -259,6 +264,7 @@ async fn run_instance(
         max_retry: instance.max_retry,
         retry_interval: instance.retry_interval,
         reconnect_on_goaway: instance.reconnect_on_goaway,
+        ake_interval: Duration::from_secs_f64(common.ake_interval),
     };
     let context = moq_client::build_context(&config).await?;
 
