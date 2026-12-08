@@ -236,7 +236,7 @@ zakuro は多数の Cargo クレートに依存する。以下は `Cargo.lock` �
 | rustc_version | 0.4.1 | MIT OR Apache-2.0 |
 | rusticata-macros | 4.1.0 | MIT/Apache-2.0 |
 | rustix | 1.1.5 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
-| rustls | 0.23.48 | Apache-2.0 OR ISC OR MIT |
+| rustls | 0.23.46 | Apache-2.0 OR ISC OR MIT |
 | rustls-native-certs | 0.8.4 | Apache-2.0 OR ISC OR MIT |
 | rustls-pki-types | 1.15.1 | MIT OR Apache-2.0 |
 | rustls-platform-verifier | 0.7.1 | MIT OR Apache-2.0 |
@@ -255,7 +255,7 @@ zakuro は多数の Cargo クレートに依存する。以下は `Cargo.lock` �
 | shiguredo_fdk_aac | 2026.1.0 | Apache-2.0 |
 | shiguredo_http11 | 2026.6.1 | Apache-2.0 |
 | shiguredo_http2 | 2026.1.0-canary.17 | Apache-2.0 |
-| shiguredo_http3 | 2026.1.0-canary.17 | Apache-2.0 |
+| shiguredo_http3 | 2026.1.0-canary.16 | Apache-2.0 |
 | shiguredo_moqt | 2026.0.0 | Apache-2.0 |
 | shiguredo_mp4 | 2026.5.0 | Apache-2.0 |
 | shiguredo_openh264 | 2026.2.0 | Apache-2.0 |
@@ -326,12 +326,10 @@ zakuro は多数の Cargo クレートに依存する。以下は `Cargo.lock` �
 | windows-future | 0.3.2 | MIT OR Apache-2.0 |
 | windows-implement | 0.60.2 | MIT OR Apache-2.0 |
 | windows-interface | 0.59.3 | MIT OR Apache-2.0 |
-| windows-link | 0.101.0 | MIT OR Apache-2.0 |
 | windows-link | 0.2.1 | MIT OR Apache-2.0 |
 | windows-numerics | 0.3.1 | MIT OR Apache-2.0 |
 | windows-result | 0.4.1 | MIT OR Apache-2.0 |
 | windows-strings | 0.5.1 | MIT OR Apache-2.0 |
-| windows-sys | 0.101.0 | MIT OR Apache-2.0 |
 | windows-sys | 0.52.0 | MIT OR Apache-2.0 |
 | windows-sys | 0.61.2 | MIT OR Apache-2.0 |
 | windows-targets | 0.52.6 | MIT OR Apache-2.0 |
