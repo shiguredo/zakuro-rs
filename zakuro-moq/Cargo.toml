@@ -51,7 +51,7 @@ ake = { workspace = true }
 # crates.io には未公開のため git 依存とし、再現性のため rev を固定する
 [dependencies.shiguredo_moqt]
 git = "https://github.com/shiguredo/moqt-rs"
-rev = "dc4b2d5c3c94d2c6afbe0164ac83f40eebf986a7"
+rev = "9c2be5eca27364478fe0526fd1666da0e434f98a"
 
 # QMux (draft-ietf-quic-qmux-02) の Sans I/O 実装。
 # crates.io には未公開のため git 依存とし、再現性のため rev を固定する。

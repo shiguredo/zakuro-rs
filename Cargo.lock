@@ -1281,7 +1281,7 @@ checksum = "ae08b0c01627d78f91ebabf712e74eb0cfb31dfe7ca74a76b53ee25746050e60"
 [[package]]
 name = "shiguredo_moqt"
 version = "2026.0.0"
-source = "git+https://github.com/shiguredo/moqt-rs?rev=dc4b2d5c3c94d2c6afbe0164ac83f40eebf986a7#dc4b2d5c3c94d2c6afbe0164ac83f40eebf986a7"
+source = "git+https://github.com/shiguredo/moqt-rs?rev=9c2be5eca27364478fe0526fd1666da0e434f98a#9c2be5eca27364478fe0526fd1666da0e434f98a"
 dependencies = [
  "base64ct",
  "hashbrown 0.17.1",
